@@ -1,14 +1,10 @@
 import { Text, View, StyleSheet } from 'react-native';
-import { multiply } from 'ir-sdk';
+import { openAuditSDK } from 'ir-sdk';
 
-const result = multiply(3, 7);
 
 export default function App() {
-  return (
-    <View style={styles.container}>
-      <Text>Result: {result}</Text>
-    </View>
-  );
+  // export { openAuditSDK } from './ir-sdk/index';
+  return openAuditSDK()
 }
 
 const styles = StyleSheet.create({
