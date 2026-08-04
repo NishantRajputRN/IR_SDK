@@ -48,10 +48,7 @@ export function BlurScreen() {
             The sharpness check detected insufficient detail. Retake for the
             best audit quality.
           </Text>
-          <ActionButton
-            label="Retake"
-            onPress={() => goToStep('camera')}
-          />
+          <ActionButton label="Retake" onPress={() => goToStep('camera')} />
           <ActionButton
             label="Continue anyway"
             onPress={() => goToStep('review')}

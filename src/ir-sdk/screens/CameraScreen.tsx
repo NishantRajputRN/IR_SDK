@@ -38,14 +38,9 @@ function alignmentInstruction(
 }
 
 export function CameraScreen() {
-  const {
-    metadata,
-    orientation,
-    setImage,
-    goToStep,
-    onClose,
-  } = useAudit();
-  const { hasPermission, canRequestPermission, requestPermission } = useCameraPermission();
+  const { metadata, orientation, setImage, goToStep, onClose } = useAudit();
+  const { hasPermission, canRequestPermission, requestPermission } =
+    useCameraPermission();
   const devices = useCameraDevices();
   const photoOutput = usePhotoOutput({ qualityPrioritization: 'quality' });
   const alignment = useAlignment(hasPermission, orientation);
@@ -107,8 +102,6 @@ export function CameraScreen() {
           alignment.horizontalGuidance,
           alignment.verticalGuidance
         ));
-
-
 
   const cameraPreview =
     hasPermission && device ? (
@@ -216,7 +209,7 @@ export function CameraScreen() {
           <Text style={styles.flashText}>{flash === 'on' ? '⚡' : '◌'}</Text>
         </Pressable>
       </View>
-      
+
       {wrongOrientation && (
         <View style={styles.orientationScrim}>
           <View style={styles.orientationDialog}>

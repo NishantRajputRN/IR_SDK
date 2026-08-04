@@ -85,10 +85,7 @@ export function ReviewScreen() {
         {uploadStatus === 'uploading' && (
           <View style={styles.track}>
             <View
-              style={[
-                styles.progress,
-                { width: `${uploadProgress * 100}%` },
-              ]}
+              style={[styles.progress, { width: `${uploadProgress * 100}%` }]}
             />
           </View>
         )}

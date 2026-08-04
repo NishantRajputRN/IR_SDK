@@ -116,11 +116,7 @@ export function AuditProvider({
   }, []);
 
   const setUpload = useCallback(
-    (payload: {
-      status: UploadStatus;
-      progress?: number;
-      error?: string;
-    }) => {
+    (payload: { status: UploadStatus; progress?: number; error?: string }) => {
       setState((current) => ({
         ...current,
         uploadStatus: payload.status,
