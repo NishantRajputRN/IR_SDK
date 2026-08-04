@@ -1,18 +1,22 @@
-import {GestureHandlerRootView} from 'react-native-gesture-handler';
-import {SafeAreaProvider} from 'react-native-safe-area-context';
-import {Provider} from 'react-redux';
-import {AppNavigator} from '../navigation/AppNavigator';
-import {store} from '../store';
+// import { GestureHandlerRootView } from 'react-native-gesture-handler';
+// import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AuditFlow } from './AuditFlow';
+import {
+  AuditProvider,
+  type AuditSDKConfig,
+} from '../context/AuditContext';
 
-export function AuditSDK() {
+export type AuditSDKProps = AuditSDKConfig;
+
+export function AuditSDK(props: AuditSDKProps) {
   return (
-    <GestureHandlerRootView style={{flex: 1}}>
-      <Provider store={store}>
-        <SafeAreaProvider>
-          <AppNavigator />
-        </SafeAreaProvider>
-      </Provider>
-    </GestureHandlerRootView>
+    // <GestureHandlerRootView style={{ flex: 1 }}>
+    //   <SafeAreaProvider>
+        <AuditProvider {...props}>
+          <AuditFlow />
+        </AuditProvider>
+    //   </SafeAreaProvider>
+    // </GestureHandlerRootView>
   );
 }
 

@@ -1,0 +1,193 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import type {
+  AuditMetadata,
+  BlurResult,
+  CaptureOrientation,
+  CropRect,
+  UploadStatus,
+} from '../types/audit';
+
+export type AuditStep = 'orientation' | 'camera' | 'crop' | 'blur' | 'review';
+
+export type AuditResult = {
+  imageUri: string;
+  orientation: CaptureOrientation;
+  crop?: CropRect;
+  blur?: BlurResult;
+  metadata: AuditMetadata;
+};
+
+export type AuditSDKConfig = {
+  metadata?: Partial<AuditMetadata>;
+  uploadUrl?: string;
+  onComplete?: (result: AuditResult) => void;
+  onClose?: () => void;
+};
+
+type AuditState = {
+  step: AuditStep;
+  orientation: CaptureOrientation;
+  imageUri?: string;
+  crop?: CropRect;
+  blur?: BlurResult;
+  metadata: AuditMetadata;
+  uploadStatus: UploadStatus;
+  uploadProgress: number;
+  error?: string;
+};
+
+type AuditContextValue = AuditState & {
+  uploadUrl: string;
+  setOrientation: (orientation: CaptureOrientation) => void;
+  setImage: (uri: string) => void;
+  replaceImage: (uri: string) => void;
+  setCrop: (crop: CropRect) => void;
+  setBlur: (blur: BlurResult) => void;
+  setUpload: (payload: {
+    status: UploadStatus;
+    progress?: number;
+    error?: string;
+  }) => void;
+  resetAudit: () => void;
+  goToStep: (step: AuditStep) => void;
+  onComplete?: (result: AuditResult) => void;
+  onClose?: () => void;
+};
+
+const defaultMetadata: AuditMetadata = {
+  storeName: 'ABRL SM Ayyappa Nagar Bangalore',
+  shelfType: 'Primary Shelf · Female Skin Care',
+  imageCounter: 1,
+};
+
+const AuditContext = createContext<AuditContextValue | null>(null);
+
+export function AuditProvider({
+  children,
+  metadata,
+  uploadUrl = 'https://example.com/api/shelf-audits',
+  onComplete,
+  onClose,
+}: AuditSDKConfig & { children: ReactNode }) {
+  const [state, setState] = useState<AuditState>({
+    step: 'orientation',
+    orientation: 'portrait',
+    metadata: { ...defaultMetadata, ...metadata },
+    uploadStatus: 'idle',
+    uploadProgress: 0,
+  });
+
+  const setOrientation = useCallback((orientation: CaptureOrientation) => {
+    setState((current) => ({ ...current, orientation }));
+  }, []);
+
+  const setImage = useCallback((imageUri: string) => {
+    setState((current) => ({
+      ...current,
+      imageUri,
+      crop: undefined,
+      blur: undefined,
+      uploadStatus: 'idle',
+    }));
+  }, []);
+
+  const replaceImage = useCallback((imageUri: string) => {
+    setState((current) => ({
+      ...current,
+      imageUri,
+      blur: undefined,
+      uploadStatus: 'idle',
+    }));
+  }, []);
+
+  const setCrop = useCallback((crop: CropRect) => {
+    setState((current) => ({ ...current, crop }));
+  }, []);
+
+  const setBlur = useCallback((blur: BlurResult) => {
+    setState((current) => ({ ...current, blur }));
+  }, []);
+
+  const setUpload = useCallback(
+    (payload: {
+      status: UploadStatus;
+      progress?: number;
+      error?: string;
+    }) => {
+      setState((current) => ({
+        ...current,
+        uploadStatus: payload.status,
+        uploadProgress: payload.progress ?? current.uploadProgress,
+        error: payload.error,
+      }));
+    },
+    []
+  );
+
+  const resetAudit = useCallback(() => {
+    setState((current) => ({
+      step: 'orientation',
+      orientation: current.orientation,
+      metadata: {
+        ...current.metadata,
+        imageCounter: current.metadata.imageCounter + 1,
+      },
+      uploadStatus: 'idle',
+      uploadProgress: 0,
+    }));
+  }, []);
+
+  const goToStep = useCallback((step: AuditStep) => {
+    setState((current) => ({ ...current, step }));
+  }, []);
+
+  const value = useMemo<AuditContextValue>(
+    () => ({
+      ...state,
+      uploadUrl,
+      setOrientation,
+      setImage,
+      replaceImage,
+      setCrop,
+      setBlur,
+      setUpload,
+      resetAudit,
+      goToStep,
+      onComplete,
+      onClose,
+    }),
+    [
+      state,
+      uploadUrl,
+      setOrientation,
+      setImage,
+      replaceImage,
+      setCrop,
+      setBlur,
+      setUpload,
+      resetAudit,
+      goToStep,
+      onComplete,
+      onClose,
+    ]
+  );
+
+  return (
+    <AuditContext.Provider value={value}>{children}</AuditContext.Provider>
+  );
+}
+
+export function useAudit() {
+  const context = useContext(AuditContext);
+  if (!context) {
+    throw new Error('useAudit must be used within AuditProvider');
+  }
+  return context;
+}

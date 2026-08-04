@@ -1,4 +1,4 @@
-import {Pressable, StyleSheet, Text} from 'react-native';
+import { Pressable, StyleSheet, Text } from 'react-native';
 
 type ActionButtonProps = {
   label: string;
@@ -7,13 +7,29 @@ type ActionButtonProps = {
   disabled?: boolean;
 };
 
-export function ActionButton({label, onPress, variant = 'primary', disabled}: ActionButtonProps) {
+export function ActionButton({
+  label,
+  onPress,
+  variant = 'primary',
+  disabled,
+}: ActionButtonProps) {
   return (
     <Pressable
       onPress={onPress}
       disabled={disabled}
-      style={[styles.actionButton, variant === 'secondary' ? styles.secondary : styles.primary]}>
-      <Text style={[styles.actionText, variant === 'secondary' ? styles.secondaryText : styles.primaryText]}>{label}</Text>
+      style={[
+        styles.actionButton,
+        variant === 'secondary' ? styles.secondary : styles.primary,
+      ]}
+    >
+      <Text
+        style={[
+          styles.actionText,
+          variant === 'secondary' ? styles.secondaryText : styles.primaryText,
+        ]}
+      >
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -24,7 +40,7 @@ type IconButtonProps = {
   disabled?: boolean;
 };
 
-export function IconButton({label, onPress, disabled}: IconButtonProps) {
+export function IconButton({ label, onPress, disabled }: IconButtonProps) {
   return (
     <Pressable onPress={onPress} disabled={disabled} style={styles.iconButton}>
       <Text style={styles.iconText}>{label}</Text>

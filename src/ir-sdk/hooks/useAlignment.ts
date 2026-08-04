@@ -1,6 +1,12 @@
-import {useEffect, useMemo, useState} from 'react';
-import {accelerometer, gyroscope, magnetometer, setUpdateIntervalForType, SensorTypes} from 'react-native-sensors';
-import type {CaptureOrientation} from '../types/audit';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  accelerometer,
+  gyroscope,
+  magnetometer,
+  setUpdateIntervalForType,
+  SensorTypes,
+} from 'react-native-sensors';
+import type { CaptureOrientation } from '../types/audit';
 
 export type Alignment = {
   roll: number;
@@ -38,11 +44,11 @@ export function useAlignment(active: boolean, orientation: CaptureOrientation) {
     setUpdateIntervalForType(SensorTypes.magnetometer, 100);
 
     let magneticHeading = 0;
-    const magnetometerSub = magnetometer.subscribe(value => {
+    const magnetometerSub = magnetometer.subscribe((value) => {
       magneticHeading = (Math.atan2(value.y, value.x) * 180) / Math.PI;
     });
     const gyroscopeSub = gyroscope.subscribe(() => undefined);
-    const accelerometerSub = accelerometer.subscribe(({x, y, z}) => {
+    const accelerometerSub = accelerometer.subscribe(({ x, y, z }) => {
       const roll = (Math.atan2(y, z) * 180) / Math.PI;
       const pitch = (Math.atan2(-x, Math.sqrt(y * y + z * z)) * 180) / Math.PI;
 
@@ -55,16 +61,13 @@ export function useAlignment(active: boolean, orientation: CaptureOrientation) {
       const verticalAligned = Math.abs(verticalError) < TOLERANCE;
       const isAligned = horizontalAligned && verticalAligned;
 
-      const horizontalGuidance: Alignment['horizontalGuidance'] = horizontalAligned
-        ? 'steady'
-        : horizontalError > 0
-        ? 'left'
-        : 'right';
+      const horizontalGuidance: Alignment['horizontalGuidance'] =
+        horizontalAligned ? 'steady' : horizontalError > 0 ? 'left' : 'right';
       const verticalGuidance: Alignment['verticalGuidance'] = verticalAligned
         ? 'steady'
         : verticalError > 0
-        ? 'down'
-        : 'up';
+          ? 'down'
+          : 'up';
 
       setAlignment({
         roll,

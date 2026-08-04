@@ -1,12 +1,129 @@
-import {useState} from 'react';
-import {Image, StyleSheet, Text, View} from 'react-native';
-import type {NativeStackScreenProps} from '@react-navigation/native-stack';
-import type {RootStackParams} from '../navigation/AppNavigator';
-import {ActionButton} from '../components/ui';
-import {useAppDispatch, useAppSelector} from '../store/hooks';
-import {resetAudit, setUpload} from '../store/auditSlice';
-import {uploadQueue} from '../services/uploadQueue';
-type Props = NativeStackScreenProps<RootStackParams, 'Review'>;
-const API_URL = 'https://example.com/api/shelf-audits';
-export function ReviewScreen({navigation}: Props) {const dispatch = useAppDispatch(); const audit = useAppSelector(s => s.audit); const [message, setMessage] = useState<string>(); const upload = async () => {if (!audit.imageUri) {return;} const job = await uploadQueue.enqueue({uri: audit.imageUri, metadata: audit.metadata, crop: audit.crop}); dispatch(setUpload({status: 'uploading', progress: 0})); try {await uploadQueue.upload(job, API_URL, progress => dispatch(setUpload({status: 'uploading', progress}))); dispatch(setUpload({status: 'uploaded', progress: 1})); setMessage('Upload complete.');} catch {dispatch(setUpload({status: 'queued', progress: 0, error: 'Offline or server unavailable'})); setMessage('Saved to offline queue. It will retry when connectivity returns.');}}; const next = () => {dispatch(resetAudit()); navigation.replace('Orientation');}; return <View style={styles.page}><Text style={styles.title}>Review shelf photo</Text><Image source={audit.imageUri ? {uri: audit.imageUri} : undefined} style={styles.image} resizeMode="contain"/><View style={styles.info}><Text style={styles.store}>{audit.metadata.storeName}</Text><Text style={styles.detail}>{audit.metadata.shelfType}</Text><Text style={styles.detail}>Image {audit.metadata.imageCounter} · {audit.orientation}</Text>{audit.blur && <Text style={styles.detail}>Laplacian variance: {audit.blur.variance.toFixed(0)}</Text>}{audit.uploadStatus === 'uploading' && <View style={styles.track}><View style={[styles.progress, {width: `${audit.uploadProgress * 100}%`}]} /></View>}{message && <Text style={styles.message}>{message}</Text>}<ActionButton label={audit.uploadStatus === 'uploaded' ? 'Capture next photo' : 'Upload photo'} onPress={audit.uploadStatus === 'uploaded' ? next : upload}/></View></View>;}
-const styles = StyleSheet.create({page: {flex: 1, backgroundColor: '#101015', paddingTop: 60}, title: {color: '#fff', textAlign: 'center', fontSize: 22, fontWeight: '900', marginBottom: 14}, image: {height: '48%', width: '100%'}, info: {padding: 24, gap: 8}, store: {color: '#fff', fontSize: 18, fontWeight: '800'}, detail: {color: '#bbb8c3'}, track: {height: 8, borderRadius: 4, backgroundColor: '#393642', overflow: 'hidden', marginVertical: 5}, progress: {height: '100%', backgroundColor: '#31cf81'}, message: {color: '#74e8af'}});
+import { useState } from 'react';
+import { Image, StyleSheet, Text, View } from 'react-native';
+import { ActionButton } from '../components/ui';
+import { useAudit } from '../context/AuditContext';
+import { uploadQueue } from '../services/uploadQueue';
+
+export function ReviewScreen() {
+  const {
+    imageUri,
+    crop,
+    blur,
+    metadata,
+    orientation,
+    uploadStatus,
+    uploadProgress,
+    uploadUrl,
+    setUpload,
+    resetAudit,
+    goToStep,
+    onComplete,
+  } = useAudit();
+  const [message, setMessage] = useState<string>();
+
+  const upload = async () => {
+    if (!imageUri) {
+      return;
+    }
+    const job = await uploadQueue.enqueue({
+      uri: imageUri,
+      metadata,
+      crop,
+    });
+    setUpload({ status: 'uploading', progress: 0 });
+    try {
+      await uploadQueue.upload(job, uploadUrl, (progress) =>
+        setUpload({ status: 'uploading', progress })
+      );
+      setUpload({ status: 'uploaded', progress: 1 });
+      setMessage('Upload complete.');
+    } catch {
+      setUpload({
+        status: 'queued',
+        progress: 0,
+        error: 'Offline or server unavailable',
+      });
+      setMessage(
+        'Saved to offline queue. It will retry when connectivity returns.'
+      );
+    }
+  };
+
+  const next = () => {
+    if (imageUri && onComplete) {
+      onComplete({
+        imageUri,
+        orientation,
+        crop,
+        blur,
+        metadata,
+      });
+    }
+    resetAudit();
+    goToStep('orientation');
+  };
+
+  return (
+    <View style={styles.page}>
+      <Text style={styles.title}>Review shelf photo</Text>
+      <Image
+        source={imageUri ? { uri: imageUri } : undefined}
+        style={styles.image}
+        resizeMode="contain"
+      />
+      <View style={styles.info}>
+        <Text style={styles.store}>{metadata.storeName}</Text>
+        <Text style={styles.detail}>{metadata.shelfType}</Text>
+        <Text style={styles.detail}>
+          Image {metadata.imageCounter} · {orientation}
+        </Text>
+        {blur && (
+          <Text style={styles.detail}>
+            Laplacian variance: {blur.variance.toFixed(0)}
+          </Text>
+        )}
+        {uploadStatus === 'uploading' && (
+          <View style={styles.track}>
+            <View
+              style={[
+                styles.progress,
+                { width: `${uploadProgress * 100}%` },
+              ]}
+            />
+          </View>
+        )}
+        {message && <Text style={styles.message}>{message}</Text>}
+        <ActionButton
+          label={
+            uploadStatus === 'uploaded' ? 'Capture next photo' : 'Upload photo'
+          }
+          onPress={uploadStatus === 'uploaded' ? next : upload}
+        />
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1, backgroundColor: '#101015', paddingTop: 60 },
+  title: {
+    color: '#fff',
+    textAlign: 'center',
+    fontSize: 22,
+    fontWeight: '900',
+    marginBottom: 14,
+  },
+  image: { height: '48%', width: '100%' },
+  info: { padding: 24, gap: 8 },
+  store: { color: '#fff', fontSize: 18, fontWeight: '800' },
+  detail: { color: '#bbb8c3' },
+  track: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#393642',
+    overflow: 'hidden',
+    marginVertical: 5,
+  },
+  progress: { height: '100%', backgroundColor: '#31cf81' },
+  message: { color: '#74e8af' },
+});
