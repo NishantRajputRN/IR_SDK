@@ -1,10 +1,10 @@
-import type { CameraPhotoOutput } from 'react-native-vision-camera';
+import type { Camera } from 'react-native-vision-camera';
 
 /** Captures a high-quality JPEG and normalizes the native path for React Native images. */
 export async function captureShelfPhoto(
-  output: CameraPhotoOutput,
+  camera: Camera,
   flash: 'off' | 'on'
 ): Promise<string> {
-  const photo = await output.capturePhotoToFile({ flashMode: flash }, {});
-  return `file://${photo.filePath}`;
+  const photo = await camera.takePhoto({ flash });
+  return `file://${photo.path}`;
 }

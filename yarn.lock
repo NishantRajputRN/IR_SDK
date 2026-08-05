@@ -7715,14 +7715,12 @@ __metadata:
     react-native-builder-bob: "npm:^0.43.0"
     react-native-gesture-handler: "npm:^3.1.0"
     react-native-monorepo-config: "npm:^0.4.0"
-    react-native-nitro-image: "npm:^0.15.1"
-    react-native-nitro-modules: "npm:^0.36.4"
     react-native-orientation-locker: "npm:^1.7.0"
     react-native-reanimated: "npm:^4.5.3"
     react-native-safe-area-context: "npm:^5.5.2"
     react-native-screens: "npm:^4.26.2"
     react-native-sensors: "npm:^7.3.6"
-    react-native-vision-camera: "npm:^5.2.0"
+    react-native-vision-camera: "npm:^4.7.2"
     react-native-web: "npm:~0.21.2"
     react-native-worklets: "npm:^0.11.3"
     react-redux: "npm:^9.3.0"
@@ -7759,12 +7757,10 @@ __metadata:
     react-native: "npm:0.85.0"
     react-native-builder-bob: "npm:^0.43.0"
     react-native-gesture-handler: "npm:^3.1.0"
-    react-native-nitro-image: "npm:^0.15.1"
-    react-native-nitro-modules: "npm:^0.36.5"
     react-native-orientation-locker: "npm:^1.7.0"
     react-native-safe-area-context: "npm:^5.8.0"
     react-native-sensors: "npm:^7.3.6"
-    react-native-vision-camera: "npm:^5.2.1"
+    react-native-vision-camera: "npm:^4.7.2"
     react-native-web: "npm:~0.21.2"
     release-it: "npm:^20.2.0"
     turbo: "npm:^2.9.16"
@@ -7774,12 +7770,10 @@ __metadata:
     react: ">=18"
     react-native: ">=0.76"
     react-native-gesture-handler: ">=2.0.0"
-    react-native-nitro-image: ">=0.15.0"
-    react-native-nitro-modules: ">=0.36.0"
     react-native-orientation-locker: ">=1.7.0"
     react-native-safe-area-context: ">=4.0.0"
     react-native-sensors: ">=7.0.0"
-    react-native-vision-camera: ">=5.0.0"
+    react-native-vision-camera: ^4.7.2
   languageName: unknown
   linkType: soft
 
@@ -10734,27 +10728,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-native-nitro-image@npm:^0.15.1":
-  version: 0.15.1
-  resolution: "react-native-nitro-image@npm:0.15.1"
-  peerDependencies:
-    react: "*"
-    react-native: "*"
-    react-native-nitro-modules: "*"
-  checksum: 10c0/c8599543167ce1f53c838c2ec4a38923b617945d6dbea9717383a21688fa30d409f91a03a4d2645efa2fcd3523a4f06bdc97484507e99ebf10ac7236da55d735
-  languageName: node
-  linkType: hard
-
-"react-native-nitro-modules@npm:^0.36.4, react-native-nitro-modules@npm:^0.36.5":
-  version: 0.36.5
-  resolution: "react-native-nitro-modules@npm:0.36.5"
-  peerDependencies:
-    react: "*"
-    react-native: "*"
-  checksum: 10c0/c7b2133f924967b68c0f0f678b5a5dce1a784a7e22f57ebf203ef5803a5c9c745b6d4dda8c9bcedd13f7c5ca53a8707784e98572a2ca8a864fe0b905163a34b5
-  languageName: node
-  linkType: hard
-
 "react-native-orientation-locker@npm:^1.7.0":
   version: 1.7.0
   resolution: "react-native-orientation-locker@npm:1.7.0"
@@ -10818,15 +10791,23 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-native-vision-camera@npm:^5.2.0, react-native-vision-camera@npm:^5.2.1":
-  version: 5.2.1
-  resolution: "react-native-vision-camera@npm:5.2.1"
+"react-native-vision-camera@npm:^4.7.2":
+  version: 4.7.3
+  resolution: "react-native-vision-camera@npm:4.7.3"
   peerDependencies:
+    "@shopify/react-native-skia": "*"
     react: "*"
     react-native: "*"
-    react-native-nitro-image: "*"
-    react-native-nitro-modules: "*"
-  checksum: 10c0/58e6d11ef9456f54f4b3efb770aaecec966f15798c12b5ca01863b65190df71f734d89f81b78450dad14767432a5769555c6a8bb2f3a923e1dba296319bf4a9a
+    react-native-reanimated: "*"
+    react-native-worklets-core: "*"
+  peerDependenciesMeta:
+    "@shopify/react-native-skia":
+      optional: true
+    react-native-reanimated:
+      optional: true
+    react-native-worklets-core:
+      optional: true
+  checksum: 10c0/46001037f4f9a85e75c023e5082b137c179fd520741e088009d217f0a6eaf3a819b9784ae68aced95fa70c3345346c79dd2ee70bc04cfd811c7eefeda675cab2
   languageName: node
   linkType: hard
 

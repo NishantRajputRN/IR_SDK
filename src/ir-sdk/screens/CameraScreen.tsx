@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -11,7 +11,6 @@ import {
   Camera,
   useCameraDevices,
   useCameraPermission,
-  usePhotoOutput,
 } from 'react-native-vision-camera';
 import Orientation from 'react-native-orientation-locker';
 import { CameraOverlay } from '../components/CameraOverlay';
@@ -39,10 +38,9 @@ function alignmentInstruction(
 
 export function CameraScreen() {
   const { metadata, orientation, setImage, goToStep, onClose } = useAudit();
-  const { hasPermission, canRequestPermission, requestPermission } =
-    useCameraPermission();
+  const { hasPermission, requestPermission } = useCameraPermission();
   const devices = useCameraDevices();
-  const photoOutput = usePhotoOutput({ qualityPrioritization: 'quality' });
+  const camera = useRef<Camera>(null);
   const alignment = useAlignment(hasPermission, orientation);
   const [zoom] = useState(1);
   const [front, setFront] = useState(false);
@@ -64,19 +62,23 @@ export function CameraScreen() {
   );
 
   useEffect(() => {
-    if (!hasPermission && canRequestPermission) {
+    if (!hasPermission) {
       requestPermission().catch(() => setError('Permission request failed.'));
     }
-  }, [hasPermission, canRequestPermission, requestPermission]);
+  }, [hasPermission, requestPermission]);
 
   const capture = async () => {
     if (!hasPermission) {
       setError('Allow camera access before capturing.');
       return;
     }
+    if (!camera.current) {
+      setError('Camera is not ready yet.');
+      return;
+    }
     try {
       setBusy(true);
-      setImage(await captureShelfPhoto(photoOutput, flash));
+      setImage(await captureShelfPhoto(camera.current, flash));
       goToStep('crop');
     } catch {
       setError('Capture failed. Check camera availability and try again.');
@@ -106,13 +108,12 @@ export function CameraScreen() {
   const cameraPreview =
     hasPermission && device ? (
       <Camera
+        ref={camera}
         style={StyleSheet.absoluteFill}
         device={device}
-        // outputs={[photoOutput]}
         isActive
+        photo
         resizeMode="cover"
-        // torchMode={flash}
-        // enableNativeTapToFocusGesture
       />
     ) : (
       <View style={styles.permission}>
@@ -121,7 +122,7 @@ export function CameraScreen() {
             ? 'No camera is available on this device.'
             : 'Camera access is required.'}
         </Text>
-        {!hasPermission && canRequestPermission && (
+        {!hasPermission && (
           <ActionButton label="Allow camera" onPress={requestPermission} />
         )}
       </View>
@@ -142,7 +143,7 @@ export function CameraScreen() {
           </View>
         </View>
         <View style={styles.landscapePreview}>
-          {/* {cameraPreview} */}
+          {cameraPreview}
           <CameraOverlay alignment={alignment} orientation={orientation} />
           <Text style={styles.landscapeInstruction}>{instruction}</Text>
         </View>
