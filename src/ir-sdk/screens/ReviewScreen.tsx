@@ -90,11 +90,13 @@ export function ReviewScreen() {
           </View>
         )}
         {message && <Text style={styles.message}>{message}</Text>}
+        {uploadStatus !== 'uploaded' && (
+          <ActionButton label="Upload photo" onPress={upload} />
+        )}
         <ActionButton
-          label={
-            uploadStatus === 'uploaded' ? 'Capture next photo' : 'Upload photo'
-          }
-          onPress={uploadStatus === 'uploaded' ? next : upload}
+          label="Use photo"
+          onPress={next}
+          variant={uploadStatus === 'uploaded' ? 'primary' : 'secondary'}
         />
       </View>
     </View>

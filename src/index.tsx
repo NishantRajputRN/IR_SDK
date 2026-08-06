@@ -11,6 +11,8 @@ export {
   BlurScreen,
   ReviewScreen,
   uploadQueue,
+  IRLogin,
+  IRSessionHost,
 } from './ir-sdk';
 export type {
   AuditStep,
@@ -21,4 +23,5 @@ export type {
   BlurResult,
   UploadStatus,
   AuditMetadata,
+  IRSessionOptions,
 } from './ir-sdk';

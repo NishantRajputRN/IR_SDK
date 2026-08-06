@@ -8,6 +8,7 @@ export { CropScreen } from './screens/CropScreen';
 export { BlurScreen } from './screens/BlurScreen';
 export { ReviewScreen } from './screens/ReviewScreen';
 export { uploadQueue } from './services/uploadQueue';
+export { IRLogin, IRSessionHost } from './session/IRLogin';
 export type {
   AuditStep,
   AuditResult,
@@ -20,3 +21,4 @@ export type {
   UploadStatus,
   AuditMetadata,
 } from './types/audit';
+export type { IRSessionOptions } from './session/IRLogin';
