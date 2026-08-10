@@ -1,10 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Modal } from 'react-native';
 import Orientation from 'react-native-orientation-locker';
-import type { AuditSDKConfig } from '../context/AuditContext';
+import type { AuditResult } from '../context/AuditContext';
 import { AuditSDK } from '../components/AuditSDK';
+import {
+  uploadSessionImages,
+  type SessionUploadOptions,
+} from '../services/sessionUpload';
 
-export type IRSessionOptions = Pick<AuditSDKConfig, 'metadata' | 'uploadUrl'>;
+export type IRSessionOptions = SessionUploadOptions;
 
 type ActiveSession = {
   id: number;
@@ -41,9 +45,16 @@ function finishSession(imageUrls: string[]) {
 
 /** Imperative entry point for opening the image capture flow. */
 export const IRLogin = {
-  StartIRSession(options: IRSessionOptions = {}): Promise<string[]> {
+  StartIRSession(options: IRSessionOptions): Promise<string[]> {
     if (pendingSession) {
       return Promise.reject(new Error('An IR session is already active.'));
+    }
+    try {
+      JSON.parse(options.metadata);
+    } catch {
+      return Promise.reject(
+        new Error('IR session metadata must be a valid JSON string.')
+      );
     }
 
     return new Promise<string[]>((resolve) => {
@@ -62,6 +73,7 @@ export const IRLogin = {
  * IRLogin.StartIRSession() is called.
  */
 export function IRSessionHost() {
+  const capturedImages = useRef<AuditResult[]>([]);
   const [session, setSession] = useState<ActiveSession | undefined>(() =>
     pendingSession
       ? { id: pendingSession.id, options: pendingSession.options }
@@ -75,6 +87,45 @@ export function IRSessionHost() {
     };
   }, []);
 
+  useEffect(() => {
+    capturedImages.current = [];
+  }, [session?.id]);
+
+  const completeImage = (result: AuditResult) => {
+    if (
+      !capturedImages.current.some(
+        (captured) => captured.imageUri === result.imageUri
+      )
+    ) {
+      capturedImages.current.push(result);
+    }
+  };
+
+  const finish = async () => {
+    if (!session) {
+      return;
+    }
+    const uploadedImageUrls = await uploadSessionImages(
+      capturedImages.current,
+      session.options
+    );
+    finishSession(uploadedImageUrls);
+  };
+
+  const getShopName = () => {
+    if (!session) {
+      return '';
+    }
+    try {
+      const metadata = JSON.parse(session.options.metadata) as {
+        shop_name?: unknown;
+      };
+      return String(metadata.shop_name ?? '');
+    } catch {
+      return '';
+    }
+  };
+
   return (
     <Modal
       visible={session !== undefined}
@@ -85,8 +136,13 @@ export function IRSessionHost() {
       {session && (
         <AuditSDK
           key={session.id}
-          {...session.options}
-          onComplete={(result) => finishSession([result.imageUri])}
+          metadata={{
+            storeName: getShopName(),
+            shelfType: session.options.shelf_type,
+            imageCounter: 1,
+          }}
+          onComplete={completeImage}
+          onFinish={finish}
           onClose={() => finishSession([])}
         />
       )}

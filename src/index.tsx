@@ -11,6 +11,7 @@ export {
   BlurScreen,
   ReviewScreen,
   uploadQueue,
+  uploadSessionImages,
   IRLogin,
   IRSessionHost,
 } from './ir-sdk';
@@ -24,4 +25,5 @@ export type {
   UploadStatus,
   AuditMetadata,
   IRSessionOptions,
+  SessionUploadOptions,
 } from './ir-sdk';

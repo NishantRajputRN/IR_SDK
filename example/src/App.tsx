@@ -7,11 +7,34 @@ export default function App() {
 
   const startSession = async () => {
     const images = await IRLogin.StartIRSession({
-      metadata: {
-        storeName: 'Demo Store',
-        shelfType: 'Primary Shelf',
-        imageCounter: 1,
-      },
+      metadata: JSON.stringify({
+        parinaam_id: 1,
+        shop_name: 'Apollo-Test store 1',
+        shop_address: 'Kalka ji',
+        retailer: 'Apollo',
+        account: 'Apollo',
+        state: 'Uttar Pradesh',
+        city: 'Agra',
+        username: 'testmer',
+        asset_type: 'Primary Shelf',
+        branding: 'yes',
+        region: 'south',
+        gyro_horizontal: '1.3',
+        gyro_vertical: '-19.349998',
+        gyro_z: '-14.25',
+        is_wide_angle: 0,
+        device_name: 'INFINIX_Infinix-X6857B',
+        device_id: '',
+        os: 'android',
+      }),
+      app_version: '1.5.4.2',
+      user_id: 'testmer2',
+      store_id: '1',
+      project_id: '58893',
+      app_id: '579588bc-7feb-4331-be12-267d1e095441',
+      category_id: '512',
+      category_name: 'Shampoo',
+      shelf_type: 'Primary Shelf',
     });
     setSessionImages(images);
   };

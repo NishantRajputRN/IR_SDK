@@ -28,6 +28,7 @@ export type AuditSDKConfig = {
   metadata?: Partial<AuditMetadata>;
   uploadUrl?: string;
   onComplete?: (result: AuditResult) => void;
+  onFinish?: () => void | Promise<void>;
   onClose?: () => void;
 };
 
@@ -58,6 +59,7 @@ type AuditContextValue = AuditState & {
   resetAudit: () => void;
   goToStep: (step: AuditStep) => void;
   onComplete?: (result: AuditResult) => void;
+  onFinish?: () => void | Promise<void>;
   onClose?: () => void;
 };
 
@@ -74,6 +76,7 @@ export function AuditProvider({
   metadata,
   uploadUrl = 'https://example.com/api/shelf-audits',
   onComplete,
+  onFinish,
   onClose,
 }: AuditSDKConfig & { children: ReactNode }) {
   const [state, setState] = useState<AuditState>({
@@ -157,6 +160,7 @@ export function AuditProvider({
       resetAudit,
       goToStep,
       onComplete,
+      onFinish,
       onClose,
     }),
     [
@@ -171,6 +175,7 @@ export function AuditProvider({
       resetAudit,
       goToStep,
       onComplete,
+      onFinish,
       onClose,
     ]
   );

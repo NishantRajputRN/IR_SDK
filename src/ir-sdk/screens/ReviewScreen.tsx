@@ -18,8 +18,10 @@ export function ReviewScreen() {
     resetAudit,
     goToStep,
     onComplete,
+    onFinish,
   } = useAudit();
   const [message, setMessage] = useState<string>();
+  const [finishing, setFinishing] = useState(false);
 
   const upload = async () => {
     if (!imageUri) {
@@ -49,7 +51,7 @@ export function ReviewScreen() {
     }
   };
 
-  const next = () => {
+  const completeCurrentImage = () => {
     if (imageUri && onComplete) {
       onComplete({
         imageUri,
@@ -58,6 +60,31 @@ export function ReviewScreen() {
         blur,
         metadata,
       });
+    }
+  };
+
+  const captureAnother = () => {
+    completeCurrentImage();
+    resetAudit();
+    goToStep('orientation');
+  };
+
+  const finish = async () => {
+    completeCurrentImage();
+    if (onFinish) {
+      try {
+        setFinishing(true);
+        setMessage('Uploading session images…');
+        await onFinish();
+      } catch (uploadError) {
+        setMessage(
+          uploadError instanceof Error
+            ? uploadError.message
+            : 'Unable to upload session images. Please retry.'
+        );
+        setFinishing(false);
+      }
+      return;
     }
     resetAudit();
     goToStep('orientation');
@@ -94,9 +121,15 @@ export function ReviewScreen() {
           <ActionButton label="Upload photo" onPress={upload} />
         )}
         <ActionButton
-          label="Use photo"
-          onPress={next}
+          label="Capture another"
+          onPress={captureAnother}
+          disabled={finishing}
           variant={uploadStatus === 'uploaded' ? 'primary' : 'secondary'}
+        />
+        <ActionButton
+          label={finishing ? 'Uploading images…' : 'Finish session'}
+          onPress={finish}
+          disabled={finishing}
         />
       </View>
     </View>
