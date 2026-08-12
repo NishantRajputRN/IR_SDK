@@ -9,9 +9,8 @@ export function CameraOverlay({
   alignment: Alignment;
   orientation: CaptureOrientation;
 }) {
-  const horizontalError =
-    orientation === 'portrait' ? alignment.pitch : alignment.roll;
-  const verticalError = -alignment.pitch;
+  const horizontalError = alignment.horizontalError;
+  const verticalError = alignment.verticalError;
 
   // Use the same aligned flags the hook already computed, so overlay and
   // instruction text can never disagree with each other.
@@ -22,7 +21,12 @@ export function CameraOverlay({
   // (105/115) were larger than the rendered portrait controls, so larger tilt
   // values moved both dots outside the white capsules.
   const horizontalOffset = Math.max(-38, Math.min(38, horizontalError * 4));
-  const verticalOffset = Math.max(-62, Math.min(62, verticalError * 7));
+  const verticalSensitivity = orientation === 'landscape' ? 3 : 7;
+  const verticalLimit = orientation === 'landscape' ? 48 : 62;
+  const verticalOffset = Math.max(
+    -verticalLimit,
+    Math.min(verticalLimit, verticalError * verticalSensitivity)
+  );
 
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>

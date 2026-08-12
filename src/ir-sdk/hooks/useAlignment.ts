@@ -11,6 +11,8 @@ import type { CaptureOrientation } from '../types/audit';
 export type Alignment = {
   roll: number;
   pitch: number;
+  horizontalError: number;
+  verticalError: number;
   heading: number;
   isAligned: boolean;
   horizontalAligned: boolean;
@@ -22,6 +24,8 @@ export type Alignment = {
 const initial: Alignment = {
   roll: 0,
   pitch: 0,
+  horizontalError: 0,
+  verticalError: 0,
   heading: 0,
   isAligned: false,
   horizontalAligned: false,
@@ -44,6 +48,7 @@ export function useAlignment(active: boolean, orientation: CaptureOrientation) {
     setUpdateIntervalForType(SensorTypes.magnetometer, 100);
 
     let magneticHeading = 0;
+    let landscapePitchBaseline: number | undefined;
     const magnetometerSub = magnetometer.subscribe((value) => {
       magneticHeading = (Math.atan2(value.y, value.x) * 180) / Math.PI;
     });
@@ -52,10 +57,17 @@ export function useAlignment(active: boolean, orientation: CaptureOrientation) {
       const roll = (Math.atan2(y, z) * 180) / Math.PI;
       const pitch = (Math.atan2(-x, Math.sqrt(y * y + z * z)) * 180) / Math.PI;
 
+      if (orientation === 'landscape' && landscapePitchBaseline === undefined) {
+        landscapePitchBaseline = pitch;
+      }
+
       // In portrait, the device X axis (pitch) is left/right and Y axis (roll) is up/down.
       // These axes rotate by 90° for landscape capture.
       const horizontalError = orientation === 'portrait' ? pitch : roll;
-      const verticalError = -pitch;
+      const verticalError =
+        orientation === 'portrait'
+          ? -pitch
+          : pitch - (landscapePitchBaseline ?? pitch);
 
       const horizontalAligned = Math.abs(horizontalError) < TOLERANCE;
       const verticalAligned = Math.abs(verticalError) < TOLERANCE;
@@ -72,6 +84,8 @@ export function useAlignment(active: boolean, orientation: CaptureOrientation) {
       setAlignment({
         roll,
         pitch,
+        horizontalError,
+        verticalError,
         heading: magneticHeading,
         isAligned,
         horizontalAligned,
