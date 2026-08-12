@@ -10,6 +10,7 @@ import {
 import {
   Camera,
   useCameraDevices,
+  useCameraFormat,
   useCameraPermission,
 } from 'react-native-vision-camera';
 import Orientation from 'react-native-orientation-locker';
@@ -57,6 +58,7 @@ export function CameraScreen() {
 
   const device =
     devices.find((item) => item.position === requestedPosition) ?? devices[0];
+  const format = useCameraFormat(device, [{ photoResolution: 'max' }]);
   const hasRequestedCamera = devices.some(
     (item) => item.position === requestedPosition
   );
@@ -79,7 +81,7 @@ export function CameraScreen() {
     try {
       setBusy(true);
       setImage(await captureShelfPhoto(camera.current, flash));
-      goToStep('crop');
+      goToStep('blur');
     } catch {
       setError('Capture failed. Check camera availability and try again.');
     } finally {
@@ -111,8 +113,10 @@ export function CameraScreen() {
         ref={camera}
         style={StyleSheet.absoluteFill}
         device={device}
+        format={format}
         isActive
         photo
+        photoQualityBalance="quality"
         resizeMode="cover"
       />
     ) : (
@@ -173,42 +177,64 @@ export function CameraScreen() {
   return (
     <View style={styles.page}>
       <View style={styles.header}>
-        <IconButton label="×" onPress={closeCamera} />
-        <Text style={styles.title}>Shelf alignment</Text>
-        <IconButton
-          label={front ? '◉' : '◌'}
-          onPress={() => setFront((value) => !value)}
-        />
+        <View style={styles.headerSpacer} />
+        <Pressable
+          accessibilityLabel="Toggle flash"
+          onPress={() => setFlash((value) => (value === 'off' ? 'on' : 'off'))}
+          style={styles.headerAction}
+        >
+          <Text style={styles.headerFlash}>ϟ</Text>
+          <Text style={styles.headerFlashMode}>
+            {flash === 'on' ? 'ON' : 'A'}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityLabel="Close camera"
+          onPress={closeCamera}
+          style={styles.headerAction}
+        >
+          <Text style={styles.closeText}>×</Text>
+        </Pressable>
       </View>
-      <View style={styles.meta}>
-        <Text style={styles.metaText}>Store: {metadata.storeName}</Text>
-        <Text style={styles.metaText}>
-          #{metadata.imageCounter} · {metadata.shelfType}
-        </Text>
-      </View>
+      {!alignment.isAligned && (
+        <View style={styles.tiltAlert}>
+          <Text style={styles.tiltIcon}>⚠</Text>
+          <Text style={styles.tiltText}>
+            Tilt alert! Adjust for straight photos.
+          </Text>
+        </View>
+      )}
       <View style={styles.preview}>
         {cameraPreview}
         <CameraOverlay alignment={alignment} orientation={orientation} />
       </View>
-      <Text style={styles.instruction}>{instruction}</Text>
       <View style={styles.controls}>
-        <Pressable disabled style={[styles.zoom, styles.disabled]}>
-          <Text style={styles.zoomText}>{zoom.toFixed(1)}×</Text>
-        </Pressable>
         <Pressable
-          disabled={!device || busy}
-          accessibilityLabel="Capture photo"
-          onPress={capture}
-          style={[styles.shutter, (!device || busy) && styles.disabled]}
+          accessibilityLabel="Switch camera"
+          onPress={() => setFront((value) => !value)}
+          style={styles.sideControl}
         >
-          {busy && <ActivityIndicator color="#5926bc" />}
+          <Text style={styles.switchText}>↻</Text>
         </Pressable>
-        <Pressable
-          onPress={() => setFlash((f) => (f === 'off' ? 'on' : 'off'))}
-          style={styles.flash}
-        >
-          <Text style={styles.flashText}>{flash === 'on' ? '⚡' : '◌'}</Text>
-        </Pressable>
+        <View style={styles.captureColumn}>
+          <View style={styles.zoom}>
+            <Text style={styles.zoomText}>{zoom.toFixed(1)}x</Text>
+          </View>
+          <Pressable
+            disabled={!device || busy || wrongOrientation}
+            accessibilityLabel="Capture photo"
+            onPress={capture}
+            style={[
+              styles.shutterRing,
+              (!device || busy || wrongOrientation) && styles.disabled,
+            ]}
+          >
+            <View style={styles.shutter}>
+              {busy && <ActivityIndicator color="#111" />}
+            </View>
+          </Pressable>
+        </View>
+        <View style={styles.sideControl} />
       </View>
 
       {wrongOrientation && (
@@ -235,17 +261,38 @@ export function CameraScreen() {
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: '#000', paddingTop: 52 },
+  page: { flex: 1, backgroundColor: '#000', paddingTop: 20 },
   header: {
-    paddingHorizontal: 18,
+    height: 72,
+    paddingHorizontal: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  title: { color: '#fff', fontSize: 19, fontWeight: '800' },
-  meta: { padding: 17, gap: 5 },
+  headerSpacer: { width: 54 },
+  headerAction: {
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerFlash: {
+    color: '#fff',
+    fontSize: 31,
+    fontWeight: '800',
+    lineHeight: 32,
+  },
+  headerFlashMode: {
+    position: 'absolute',
+    right: 3,
+    top: 8,
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  closeText: { color: '#fff', fontSize: 50, fontWeight: '200', lineHeight: 50 },
   metaText: { color: '#e4e4e4', fontSize: 12 },
-  preview: { flex: 1, overflow: 'hidden' },
+  preview: { flex: 1, overflow: 'hidden', minHeight: 360 },
   permission: {
     flex: 1,
     alignItems: 'center',
@@ -255,41 +302,65 @@ const styles = StyleSheet.create({
     backgroundColor: '#1f1a25',
   },
   permissionText: { color: '#fff', fontSize: 17 },
-  instruction: {
-    color: '#fff',
-    textAlign: 'center',
+  tiltAlert: {
+    position: 'absolute',
+    zIndex: 5,
+    top: 82,
     alignSelf: 'center',
-    backgroundColor: '#767681',
-    borderRadius: 21,
-    overflow: 'hidden',
-    padding: 11,
-    marginVertical: 15,
-  },
-  controls: {
-    height: 95,
-    paddingHorizontal: 30,
+    maxWidth: '78%',
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    gap: 8,
+    alignItems: 'center',
+    paddingHorizontal: 15,
+    paddingVertical: 11,
+    backgroundColor: '#e4003b',
+    borderRadius: 12,
+  },
+  tiltIcon: { fontSize: 20 },
+  tiltText: { color: '#fff', fontSize: 15, fontWeight: '600', flexShrink: 1 },
+  controls: {
+    height: 135,
+    paddingHorizontal: 28,
+    flexDirection: 'row',
+    justifyContent: 'space-around',
     alignItems: 'center',
   },
-  shutter: {
+  captureColumn: { alignItems: 'center', gap: 8 },
+  shutterRing: {
     height: 76,
     width: 76,
     borderRadius: 38,
+    borderWidth: 4,
+    borderColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shutter: {
+    height: 62,
+    width: 62,
+    borderRadius: 31,
     backgroundColor: '#fff',
     justifyContent: 'center',
     alignItems: 'center',
   },
   disabled: { opacity: 0.4 },
   zoom: {
-    width: 58,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#37333f',
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    borderWidth: 2,
+    borderColor: '#fff',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  zoomText: { color: '#fff', fontWeight: '700' },
+  zoomText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  sideControl: {
+    width: 52,
+    height: 52,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  switchText: { color: '#fff', fontSize: 32 },
   flash: {
     width: 58,
     height: 42,

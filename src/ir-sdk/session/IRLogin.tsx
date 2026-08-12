@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Modal } from 'react-native';
+import { AppState, Modal } from 'react-native';
 import Orientation from 'react-native-orientation-locker';
 import type { AuditResult } from '../context/AuditContext';
 import { AuditSDK } from '../components/AuditSDK';
 import {
   uploadSessionImages,
+  getPendingSessionUploads,
+  retryPendingSessionUploads,
   type SessionUploadOptions,
 } from '../services/sessionUpload';
 
@@ -66,6 +68,8 @@ export const IRLogin = {
       emitSession();
     });
   },
+  retryPendingUploads: retryPendingSessionUploads,
+  getPendingUploads: getPendingSessionUploads,
 };
 
 /**
@@ -81,9 +85,26 @@ export function IRSessionHost() {
   );
 
   useEffect(() => {
+    const retryUploads = () => {
+      retryPendingSessionUploads().catch(() => undefined);
+    };
     listeners.add(setSession);
+    retryUploads();
+    const appStateSubscription = AppState.addEventListener(
+      'change',
+      (state) => {
+        if (state === 'active') retryUploads();
+      }
+    );
+    const retryTimer = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        retryUploads();
+      }
+    }, 30_000);
     return () => {
       listeners.delete(setSession);
+      appStateSubscription.remove();
+      clearInterval(retryTimer);
     };
   }, []);
 

@@ -12,6 +12,8 @@ export {
   ReviewScreen,
   uploadQueue,
   uploadSessionImages,
+  getPendingSessionUploads,
+  retryPendingSessionUploads,
   IRLogin,
   IRSessionHost,
 } from './ir-sdk';
@@ -25,5 +27,6 @@ export type {
   UploadStatus,
   AuditMetadata,
   IRSessionOptions,
+  PendingSessionUpload,
   SessionUploadOptions,
 } from './ir-sdk';

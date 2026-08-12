@@ -5,6 +5,10 @@ export async function captureShelfPhoto(
   camera: Camera,
   flash: 'off' | 'on'
 ): Promise<string> {
-  const photo = await camera.takePhoto({ flash });
+  const photo = await camera.takePhoto({
+    flash,
+    enableShutterSound: true,
+    enableAutoDistortionCorrection: true,
+  });
   return `file://${photo.path}`;
 }

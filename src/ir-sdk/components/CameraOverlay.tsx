@@ -1,18 +1,6 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import type { Alignment } from '../hooks/useAlignment';
 import type { CaptureOrientation } from '../types/audit';
-
-const ARROWS: Record<string, string> = {
-  'left-up': '↖',
-  'left-steady': '←',
-  'left-down': '↙',
-  'steady-up': '↑',
-  'steady-steady': '✓',
-  'steady-down': '↓',
-  'right-up': '↗',
-  'right-steady': '→',
-  'right-down': '↘',
-};
 
 export function CameraOverlay({
   alignment,
@@ -21,10 +9,6 @@ export function CameraOverlay({
   alignment: Alignment;
   orientation: CaptureOrientation;
 }) {
-  const guide =
-    ARROWS[`${alignment.horizontalGuidance}-${alignment.verticalGuidance}`] ??
-    '✓';
-
   // In portrait, the device X axis (pitch) is left/right and Y axis (roll) is up/down.
   // These axes rotate by 90° for landscape capture.
   // const horizontalError = orientation === 'portrait' ? alignment.pitch : alignment.roll;
@@ -39,18 +23,22 @@ export function CameraOverlay({
   const horizontalAligned = alignment.horizontalAligned;
   const verticalAligned = alignment.verticalAligned;
 
-  const horizontalOffset = Math.max(-105, Math.min(105, horizontalError * 11));
-  const verticalOffset = Math.max(-115, Math.min(115, verticalError * 11));
+  // Keep the dot centres inside their bordered tracks. The old limits
+  // (105/115) were larger than the rendered portrait controls, so larger tilt
+  // values moved both dots outside the white capsules.
+  const horizontalOffset = Math.max(-38, Math.min(38, horizontalError * 4));
+  const verticalOffset = Math.max(-62, Math.min(62, verticalError * 7));
 
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       <View style={styles.grid}>
-        <View style={[styles.v, { left: '33.33%' }]} />
-        <View style={[styles.v, { left: '66.66%' }]} />
-        <View style={[styles.h, { top: '33.33%' }]} />
-        <View style={[styles.h, { top: '66.66%' }]} />
+        <View style={[styles.v, styles.firstVertical]} />
+        <View style={[styles.v, styles.secondVertical]} />
+        <View style={[styles.h, styles.firstHorizontal]} />
+        <View style={[styles.h, styles.secondHorizontal]} />
       </View>
       <View style={styles.horizontal}>
+        <View style={styles.horizontalTrack} />
         <View
           style={[
             styles.dot,
@@ -60,20 +48,12 @@ export function CameraOverlay({
         />
       </View>
       <View style={styles.vertical}>
+        <View style={styles.verticalTrack} />
         <View
           style={[
             styles.dot,
             verticalAligned ? styles.green : styles.red,
             { transform: [{ translateY: verticalOffset }] },
-          ]}
-        />
-      </View>
-      <View style={styles.center}>
-        <Text style={styles.guide}>{guide}</Text>
-        <View
-          style={[
-            styles.focus,
-            horizontalAligned && verticalAligned && styles.focusAligned,
           ]}
         />
       </View>
@@ -88,52 +68,58 @@ const styles = StyleSheet.create({
     width: 1,
     top: 0,
     bottom: 0,
-    backgroundColor: 'rgba(255,255,255,.36)',
+    backgroundColor: 'rgba(255,255,255,.75)',
   },
   h: {
     position: 'absolute',
     height: 1,
     left: 0,
     right: 0,
-    backgroundColor: 'rgba(255,255,255,.36)',
+    backgroundColor: 'rgba(255,255,255,.75)',
   },
+  firstVertical: { left: '33.33%' },
+  secondVertical: { left: '66.66%' },
+  firstHorizontal: { top: '33.33%' },
+  secondHorizontal: { top: '66.66%' },
   horizontal: {
     position: 'absolute',
-    left: '14%',
-    right: '14%',
-    top: 55,
-    height: 5,
-    borderRadius: 4,
-    backgroundColor: 'rgba(255,255,255,.65)',
+    left: '36%',
+    right: '36%',
+    bottom: 34,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 3,
+    borderColor: '#fff',
     alignItems: 'center',
+    justifyContent: 'center',
+  },
+  horizontalTrack: {
+    position: 'absolute',
+    left: 5,
+    right: 5,
+    height: 2,
+    backgroundColor: '#fff',
   },
   vertical: {
     position: 'absolute',
-    width: 5,
-    top: '31%',
-    bottom: '26%',
-    right: 45,
-    borderRadius: 4,
-    backgroundColor: 'rgba(255,255,255,.65)',
+    width: 24,
+    height: 150,
+    top: '38%',
+    left: 42,
+    borderRadius: 12,
+    borderWidth: 3,
+    borderColor: '#fff',
+    alignItems: 'center',
     justifyContent: 'center',
   },
-  dot: { height: 29, width: 29, borderRadius: 15, alignSelf: 'center' },
+  verticalTrack: {
+    position: 'absolute',
+    top: 5,
+    bottom: 5,
+    width: 2,
+    backgroundColor: '#fff',
+  },
+  dot: { height: 10, width: 10, borderRadius: 5, alignSelf: 'center' },
   red: { backgroundColor: '#f20b15' },
   green: { backgroundColor: '#00e84a' },
-  center: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: '45%',
-    alignItems: 'center',
-  },
-  guide: { fontSize: 60, color: '#fff', fontWeight: '300' },
-  focus: {
-    height: 16,
-    width: 16,
-    borderRadius: 8,
-    backgroundColor: '#f20b15',
-    marginTop: 10,
-  },
-  focusAligned: { backgroundColor: '#00e84a' },
 });
