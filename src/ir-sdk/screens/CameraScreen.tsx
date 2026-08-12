@@ -16,7 +16,7 @@ import {
 } from 'react-native-vision-camera';
 import Orientation from 'react-native-orientation-locker';
 import { CameraOverlay } from '../components/CameraOverlay';
-import { ActionButton, IconButton } from '../components/ui';
+import { ActionButton } from '../components/ui';
 import { useAlignment } from '../hooks/useAlignment';
 import { useAudit } from '../context/AuditContext';
 import { captureShelfPhoto } from '../camera/capture';
@@ -178,38 +178,57 @@ export function CameraScreen() {
   if (isLandscape) {
     return (
       <View style={styles.landscapePage}>
-        <View style={styles.landscapeRail}>
-          <IconButton label="×" onPress={closeCamera} />
+        {cameraPreview}
+        <CameraOverlay alignment={alignment} orientation={orientation} />
+
+        <View style={styles.landscapeTopBar}>
+          <Pressable
+            accessibilityLabel="Close camera"
+            onPress={closeCamera}
+            style={styles.landscapeClose}
+          >
+            <Text style={styles.landscapeCloseText}>×</Text>
+          </Pressable>
           <View style={styles.landscapeMeta}>
-            <Text style={styles.metaText}>Store : {metadata.storeName}</Text>
-            <Text style={styles.metaText}>Type : {metadata.shelfType}</Text>
-            <Text style={styles.metaText}>
-              Photo Taken : {metadata.imageCounter}
+            <Text numberOfLines={1} style={styles.metaText}>
+              {metadata.storeName}
             </Text>
-            <Text style={styles.metaText}>Orientation : ▭</Text>
+            <Text numberOfLines={1} style={styles.metaSubtext}>
+              {metadata.shelfType} · Photo {metadata.imageCounter}
+            </Text>
           </View>
         </View>
-        <View style={styles.landscapePreview}>
-          {cameraPreview}
-          <CameraOverlay alignment={alignment} orientation={orientation} />
-          <Text style={styles.landscapeInstruction}>{instruction}</Text>
-        </View>
+
+        <Text numberOfLines={2} style={styles.landscapeInstruction}>
+          {instruction}
+        </Text>
+
         <View style={styles.landscapeControls}>
+          <Pressable
+            accessibilityLabel="Toggle flash"
+            disabled={!canUseFlash}
+            onPress={toggleFlash}
+            style={[styles.landscapeFlash, !canUseFlash && styles.disabled]}
+          >
+            <Text style={styles.landscapeFlashIcon}>ϟ</Text>
+            <Text style={styles.landscapeFlashMode}>
+              {flash === 'on' ? 'ON' : 'OFF'}
+            </Text>
+          </Pressable>
           <Pressable
             disabled={!device || busy}
             accessibilityLabel="Capture photo"
             onPress={capture}
-            style={[styles.shutter, (!device || busy) && styles.disabled]}
+            style={[
+              styles.landscapeShutterRing,
+              (!device || busy) && styles.disabled,
+            ]}
           >
-            {busy && <ActivityIndicator color="#5926bc" />}
+            <View style={styles.landscapeShutter}>
+              {busy && <ActivityIndicator color="#168fbe" />}
+            </View>
           </Pressable>
-          <Pressable
-            disabled={!canUseFlash}
-            onPress={toggleFlash}
-            style={[styles.flash, !canUseFlash && styles.disabled]}
-          >
-            <Text style={styles.flashText}>{flash === 'on' ? '⚡' : '◌'}</Text>
-          </Pressable>
+          <View style={styles.landscapeControlSpacer} />
         </View>
       </View>
     );
@@ -367,7 +386,8 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   closeText: { color: '#fff', fontSize: 50, fontWeight: '200', lineHeight: 50 },
-  metaText: { color: '#e4e4e4', fontSize: 12 },
+  metaText: { color: '#fff', fontSize: 14, fontWeight: '700' },
+  metaSubtext: { color: '#d8d8d8', fontSize: 11, marginTop: 2 },
   preview: { flex: 1, overflow: 'hidden', minHeight: 360 },
   permission: {
     flex: 1,
@@ -482,15 +502,6 @@ const styles = StyleSheet.create({
     lineHeight: 21,
   },
   cameraUploadLabel: { color: '#fff', fontSize: 10, fontWeight: '800' },
-  flash: {
-    width: 58,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#37333f',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  flashText: { color: '#fff', fontSize: 22 },
   orientationScrim: {
     ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(0,0,0,.8)',
@@ -528,31 +539,98 @@ const styles = StyleSheet.create({
     backgroundColor: '#ff8a00',
   },
   modeBadgeText: { color: '#fff', fontSize: 17, fontWeight: '800' },
-  landscapePage: { flex: 1, flexDirection: 'row', backgroundColor: '#000' },
-  landscapeRail: {
-    width: '24%',
-    minWidth: 245,
-    padding: 28,
-    justifyContent: 'space-between',
+  landscapePage: { flex: 1, backgroundColor: '#000', overflow: 'hidden' },
+  landscapeTopBar: {
+    position: 'absolute',
+    left: 18,
+    top: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
   },
-  landscapeMeta: { gap: 5, marginBottom: '52%' },
-  landscapePreview: { flex: 1, overflow: 'hidden', position: 'relative' },
+  landscapeClose: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: 'rgba(0,0,0,.62)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  landscapeCloseText: {
+    color: '#fff',
+    fontSize: 34,
+    fontWeight: '300',
+    lineHeight: 36,
+  },
+  landscapeMeta: {
+    maxWidth: 260,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 14,
+    backgroundColor: 'rgba(0,0,0,.58)',
+  },
   landscapeInstruction: {
     position: 'absolute',
     alignSelf: 'center',
-    bottom: 18,
+    bottom: 20,
+    maxWidth: '55%',
     color: '#fff',
-    backgroundColor: 'rgba(110,110,120,.85)',
+    backgroundColor: 'rgba(0,0,0,.62)',
     borderRadius: 22,
     paddingHorizontal: 16,
     paddingVertical: 10,
-    fontSize: 16,
+    fontSize: 14,
+    textAlign: 'center',
   },
   landscapeControls: {
-    width: '19%',
-    minWidth: 165,
+    position: 'absolute',
+    right: 20,
+    top: 0,
+    bottom: 0,
+    width: 76,
     alignItems: 'center',
     justifyContent: 'space-around',
-    paddingVertical: 24,
+    paddingVertical: 18,
   },
+  landscapeFlash: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: 'rgba(0,0,0,.62)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  landscapeFlashIcon: {
+    color: '#fff',
+    fontSize: 25,
+    fontWeight: '800',
+    lineHeight: 27,
+  },
+  landscapeFlashMode: {
+    position: 'absolute',
+    right: 2,
+    top: 5,
+    color: '#fff',
+    fontSize: 8,
+    fontWeight: '900',
+  },
+  landscapeShutterRing: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    borderWidth: 4,
+    borderColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0,0,0,.18)',
+  },
+  landscapeShutter: {
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  landscapeControlSpacer: { height: 48 },
 });

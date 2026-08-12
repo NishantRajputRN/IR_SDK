@@ -9,10 +9,6 @@ export function CameraOverlay({
   alignment: Alignment;
   orientation: CaptureOrientation;
 }) {
-  // In portrait, the device X axis (pitch) is left/right and Y axis (roll) is up/down.
-  // These axes rotate by 90° for landscape capture.
-  // const horizontalError = orientation === 'portrait' ? alignment.pitch : alignment.roll;
-  // const verticalError = orientation === 'portrait' ? alignment.roll : -alignment.pitch;
   const horizontalError =
     orientation === 'portrait' ? alignment.pitch : -alignment.pitch;
   const verticalError =
