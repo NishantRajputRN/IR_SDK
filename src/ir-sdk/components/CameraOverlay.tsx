@@ -10,9 +10,8 @@ export function CameraOverlay({
   orientation: CaptureOrientation;
 }) {
   const horizontalError =
-    orientation === 'portrait' ? alignment.pitch : -alignment.pitch;
-  const verticalError =
-    orientation === 'portrait' ? -alignment.pitch : alignment.pitch;
+    orientation === 'portrait' ? alignment.pitch : alignment.roll;
+  const verticalError = -alignment.pitch;
 
   // Use the same aligned flags the hook already computed, so overlay and
   // instruction text can never disagree with each other.

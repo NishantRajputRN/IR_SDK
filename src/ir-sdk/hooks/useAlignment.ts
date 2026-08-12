@@ -54,8 +54,8 @@ export function useAlignment(active: boolean, orientation: CaptureOrientation) {
 
       // In portrait, the device X axis (pitch) is left/right and Y axis (roll) is up/down.
       // These axes rotate by 90° for landscape capture.
-      const horizontalError = orientation === 'portrait' ? pitch : -pitch;
-      const verticalError = orientation === 'portrait' ? -pitch : pitch;
+      const horizontalError = orientation === 'portrait' ? pitch : roll;
+      const verticalError = -pitch;
 
       const horizontalAligned = Math.abs(horizontalError) < TOLERANCE;
       const verticalAligned = Math.abs(verticalError) < TOLERANCE;
