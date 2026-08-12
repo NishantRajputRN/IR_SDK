@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   StyleSheet,
   Text,
@@ -38,15 +39,22 @@ function alignmentInstruction(
 }
 
 export function CameraScreen() {
-  const { metadata, orientation, setImage, goToStep, onClose } = useAudit();
+  const {
+    metadata,
+    orientation,
+    setImage,
+    goToStep,
+    onClose,
+    onFinish,
+    capturedImages,
+  } = useAudit();
   const { hasPermission, requestPermission } = useCameraPermission();
   const devices = useCameraDevices();
   const camera = useRef<Camera>(null);
   const alignment = useAlignment(hasPermission, orientation);
-  const [zoom] = useState(1);
-  const [front, setFront] = useState(false);
   const [flash, setFlash] = useState<'off' | 'on'>('off');
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string>();
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
@@ -54,20 +62,32 @@ export function CameraScreen() {
   const wrongOrientation =
     orientation === 'landscape' ? !isLandscape : isLandscape;
 
-  const requestedPosition = front ? 'front' : 'back';
-
-  const device =
-    devices.find((item) => item.position === requestedPosition) ?? devices[0];
+  const device = devices.find((item) => item.position === 'back') ?? devices[0];
   const format = useCameraFormat(device, [{ photoResolution: 'max' }]);
-  const hasRequestedCamera = devices.some(
-    (item) => item.position === requestedPosition
+  const hasRequestedCamera = devices.some((item) => item.position === 'back');
+  const canUseFlash = Boolean(
+    device && device.position === 'back' && (device.hasFlash || device.hasTorch)
   );
+
+  const toggleFlash = () => {
+    if (!canUseFlash) {
+      setFlash('off');
+      setError('Flash is not available on this camera.');
+      return;
+    }
+    setError(undefined);
+    setFlash((value) => (value === 'off' ? 'on' : 'off'));
+  };
 
   useEffect(() => {
     if (!hasPermission) {
       requestPermission().catch(() => setError('Permission request failed.'));
     }
   }, [hasPermission, requestPermission]);
+
+  useEffect(() => {
+    if (!canUseFlash) setFlash('off');
+  }, [canUseFlash]);
 
   const capture = async () => {
     if (!hasPermission) {
@@ -80,8 +100,13 @@ export function CameraScreen() {
     }
     try {
       setBusy(true);
-      setImage(await captureShelfPhoto(camera.current, flash));
-      goToStep('blur');
+      setImage(
+        await captureShelfPhoto(
+          camera.current,
+          canUseFlash && device?.hasFlash ? flash : 'off'
+        )
+      );
+      goToStep('crop');
     } catch {
       setError('Capture failed. Check camera availability and try again.');
     } finally {
@@ -98,10 +123,27 @@ export function CameraScreen() {
     }
   };
 
+  const uploadImages = async () => {
+    if (capturedImages.length === 0 || !onFinish) return;
+    try {
+      setError(undefined);
+      setUploading(true);
+      await onFinish();
+    } catch (uploadError) {
+      setError(
+        uploadError instanceof Error
+          ? uploadError.message
+          : 'Unable to upload images. Please retry.'
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const instruction =
     error ??
     (!hasRequestedCamera && device
-      ? `${requestedPosition === 'back' ? 'Rear' : 'Front'} camera unavailable — using the available camera.`
+      ? 'Rear camera unavailable — using the available camera.'
       : alignmentInstruction(
           alignment.horizontalGuidance,
           alignment.verticalGuidance
@@ -116,6 +158,7 @@ export function CameraScreen() {
         format={format}
         isActive
         photo
+        torch={canUseFlash && device.hasTorch && flash === 'on' ? 'on' : 'off'}
         photoQualityBalance="quality"
         resizeMode="cover"
       />
@@ -152,9 +195,6 @@ export function CameraScreen() {
           <Text style={styles.landscapeInstruction}>{instruction}</Text>
         </View>
         <View style={styles.landscapeControls}>
-          <Pressable disabled style={[styles.zoom, styles.disabled]}>
-            <Text style={styles.zoomText}>{zoom.toFixed(1)}×</Text>
-          </Pressable>
           <Pressable
             disabled={!device || busy}
             accessibilityLabel="Capture photo"
@@ -164,8 +204,9 @@ export function CameraScreen() {
             {busy && <ActivityIndicator color="#5926bc" />}
           </Pressable>
           <Pressable
-            onPress={() => setFlash((f) => (f === 'off' ? 'on' : 'off'))}
-            style={styles.flash}
+            disabled={!canUseFlash}
+            onPress={toggleFlash}
+            style={[styles.flash, !canUseFlash && styles.disabled]}
           >
             <Text style={styles.flashText}>{flash === 'on' ? '⚡' : '◌'}</Text>
           </Pressable>
@@ -180,12 +221,13 @@ export function CameraScreen() {
         <View style={styles.headerSpacer} />
         <Pressable
           accessibilityLabel="Toggle flash"
-          onPress={() => setFlash((value) => (value === 'off' ? 'on' : 'off'))}
-          style={styles.headerAction}
+          disabled={!canUseFlash}
+          onPress={toggleFlash}
+          style={[styles.headerAction, !canUseFlash && styles.disabled]}
         >
           <Text style={styles.headerFlash}>ϟ</Text>
           <Text style={styles.headerFlashMode}>
-            {flash === 'on' ? 'ON' : 'A'}
+            {flash === 'on' ? 'ON' : 'OFF'}
           </Text>
         </Pressable>
         <Pressable
@@ -209,17 +251,28 @@ export function CameraScreen() {
         <CameraOverlay alignment={alignment} orientation={orientation} />
       </View>
       <View style={styles.controls}>
-        <Pressable
-          accessibilityLabel="Switch camera"
-          onPress={() => setFront((value) => !value)}
-          style={styles.sideControl}
-        >
-          <Text style={styles.switchText}>↻</Text>
-        </Pressable>
+        {capturedImages.length > 0 ? (
+          <Pressable
+            accessibilityLabel={`View ${capturedImages.length} captured images`}
+            onPress={() => goToStep('review')}
+            style={styles.galleryButton}
+          >
+            <Image
+              source={{
+                uri: capturedImages[capturedImages.length - 1]?.imageUri,
+              }}
+              style={styles.galleryThumbnail}
+            />
+            <View style={styles.galleryCount}>
+              <Text style={styles.galleryCountText}>
+                {capturedImages.length}
+              </Text>
+            </View>
+          </Pressable>
+        ) : (
+          <View style={styles.sideControl} />
+        )}
         <View style={styles.captureColumn}>
-          <View style={styles.zoom}>
-            <Text style={styles.zoomText}>{zoom.toFixed(1)}x</Text>
-          </View>
           <Pressable
             disabled={!device || busy || wrongOrientation}
             accessibilityLabel="Capture photo"
@@ -234,7 +287,30 @@ export function CameraScreen() {
             </View>
           </Pressable>
         </View>
-        <View style={styles.sideControl} />
+        {capturedImages.length > 0 && onFinish ? (
+          <Pressable
+            accessibilityLabel={`Upload ${capturedImages.length} captured images`}
+            disabled={uploading || busy}
+            onPress={uploadImages}
+            style={[
+              styles.cameraUploadButton,
+              (uploading || busy) && styles.disabled,
+            ]}
+          >
+            {uploading ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <View style={styles.cameraUploadIconCircle}>
+                <Text style={styles.cameraUploadIcon}>↑</Text>
+              </View>
+            )}
+            <Text style={styles.cameraUploadLabel}>
+              {uploading ? 'Uploading' : 'Upload'}
+            </Text>
+          </Pressable>
+        ) : (
+          <View style={styles.sideControl} />
+        )}
       </View>
 
       {wrongOrientation && (
@@ -284,10 +360,10 @@ const styles = StyleSheet.create({
   },
   headerFlashMode: {
     position: 'absolute',
-    right: 3,
+    right: -3,
     top: 8,
     color: '#fff',
-    fontSize: 14,
+    fontSize: 10,
     fontWeight: '800',
   },
   closeText: { color: '#fff', fontSize: 50, fontWeight: '200', lineHeight: 50 },
@@ -325,7 +401,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-around',
     alignItems: 'center',
   },
-  captureColumn: { alignItems: 'center', gap: 8 },
+  captureColumn: { alignItems: 'center' },
   shutterRing: {
     height: 76,
     width: 76,
@@ -344,23 +420,68 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   disabled: { opacity: 0.4 },
-  zoom: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    borderWidth: 2,
-    borderColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  zoomText: { color: '#fff', fontWeight: '700', fontSize: 14 },
   sideControl: {
     width: 52,
     height: 52,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  switchText: { color: '#fff', fontSize: 32 },
+  galleryButton: {
+    width: 58,
+    height: 58,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: '#fff',
+    overflow: 'visible',
+    backgroundColor: '#222',
+  },
+  galleryThumbnail: { width: '100%', height: '100%', borderRadius: 10 },
+  galleryCount: {
+    position: 'absolute',
+    right: -8,
+    top: -8,
+    minWidth: 24,
+    height: 24,
+    borderRadius: 12,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#168fbe',
+  },
+  galleryCountText: { color: '#fff', fontSize: 12, fontWeight: '900' },
+  cameraUploadButton: {
+    width: 62,
+    height: 62,
+    borderRadius: 18,
+    backgroundColor: '#168fbe',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 1,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,.35)',
+    elevation: 4,
+    shadowColor: '#0878a9',
+    shadowOpacity: 0.3,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  cameraUploadIconCircle: {
+    width: 29,
+    height: 29,
+    borderRadius: 15,
+    borderWidth: 1.5,
+    borderColor: '#fff',
+    backgroundColor: 'rgba(255,255,255,.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cameraUploadIcon: {
+    color: '#fff',
+    fontSize: 20,
+    fontWeight: '600',
+    lineHeight: 21,
+  },
+  cameraUploadLabel: { color: '#fff', fontSize: 10, fontWeight: '800' },
   flash: {
     width: 58,
     height: 42,

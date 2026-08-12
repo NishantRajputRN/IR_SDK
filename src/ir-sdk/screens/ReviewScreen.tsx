@@ -11,43 +11,20 @@ import {
 import { useAudit } from '../context/AuditContext';
 
 export function ReviewScreen() {
-  const {
-    imageUri,
-    crop,
-    blur,
-    metadata,
-    orientation,
-    resetAudit,
-    goToStep,
-    onComplete,
-    onFinish,
-    onClose,
-  } = useAudit();
+  const { capturedImages, goToStep, onFinish, onClose } = useAudit();
+  const [selectedIndex, setSelectedIndex] = useState(
+    Math.max(0, capturedImages.length - 1)
+  );
   const [message, setMessage] = useState<string>();
   const [finishing, setFinishing] = useState(false);
 
-  const completeCurrentImage = () => {
-    if (imageUri && onComplete) {
-      onComplete({ imageUri, orientation, crop, blur, metadata });
-    }
-  };
-
-  const captureAnother = () => {
-    completeCurrentImage();
-    resetAudit();
-    goToStep('camera');
-  };
-
-  const retake = () => goToStep('camera');
   const closeReview = () => {
-    if (onClose) onClose();
-    else retake();
+    if (capturedImages.length > 0) goToStep('camera');
+    else if (onClose) onClose();
   };
 
   const finish = async () => {
-    completeCurrentImage();
     if (!onFinish) {
-      resetAudit();
       goToStep('camera');
       return;
     }
@@ -71,13 +48,21 @@ export function ReviewScreen() {
         <Pressable accessibilityLabel="Close review" onPress={closeReview}>
           <Text style={styles.close}>×</Text>
         </Pressable>
-        <Text style={styles.counter}>Image {metadata.imageCounter}</Text>
+        <Text style={styles.counter}>
+          {capturedImages.length > 0
+            ? `Image ${selectedIndex + 1} of ${capturedImages.length}`
+            : 'Captured images'}
+        </Text>
         <View style={styles.topSpacer} />
       </View>
 
       <View style={styles.viewer}>
         <Image
-          source={imageUri ? { uri: imageUri } : undefined}
+          source={
+            capturedImages[selectedIndex]?.imageUri
+              ? { uri: capturedImages[selectedIndex].imageUri }
+              : undefined
+          }
           style={styles.image}
           resizeMode="contain"
         />
@@ -91,32 +76,26 @@ export function ReviewScreen() {
           contentContainerStyle={styles.thumbnailRow}
           showsHorizontalScrollIndicator={false}
         >
-          {imageUri && (
-            <View style={styles.selectedThumbnail}>
-              <Image source={{ uri: imageUri }} style={styles.thumbnail} />
-            </View>
-          )}
-          <Pressable
-            accessibilityLabel="Retake photo"
-            disabled={finishing}
-            onPress={retake}
-            style={styles.smallAction}
-          >
-            <Text style={styles.smallActionIcon}>↶</Text>
-            <Text style={styles.smallActionLabel}>Retake</Text>
-          </Pressable>
+          {capturedImages.map((image, index) => (
+            <Pressable
+              key={`${image.imageUri}-${index}`}
+              accessibilityLabel={`View captured image ${index + 1}`}
+              onPress={() => setSelectedIndex(index)}
+              style={
+                index === selectedIndex
+                  ? styles.selectedThumbnail
+                  : styles.thumbnailFrame
+              }
+            >
+              <Image
+                source={{ uri: image.imageUri }}
+                style={styles.thumbnail}
+              />
+            </Pressable>
+          ))}
         </ScrollView>
 
         <View style={styles.actions}>
-          <Pressable
-            accessibilityLabel="Capture another image"
-            disabled={finishing}
-            onPress={captureAnother}
-            style={[styles.addButton, finishing && styles.disabled]}
-          >
-            <Text style={styles.addIcon}>+</Text>
-            <Text style={styles.addLabel}>Add</Text>
-          </Pressable>
           <Pressable
             accessibilityLabel="Upload session images"
             disabled={finishing}
@@ -126,7 +105,9 @@ export function ReviewScreen() {
             {finishing ? (
               <ActivityIndicator color="#fff" />
             ) : (
-              <Text style={styles.uploadIcon}>↑</Text>
+              <View style={styles.uploadIconCircle}>
+                <Text style={styles.uploadIcon}>↑</Text>
+              </View>
             )}
             <Text style={styles.uploadLabel}>
               {finishing ? 'Uploading' : 'Upload'}
@@ -159,16 +140,15 @@ const styles = StyleSheet.create({
   },
   image: { width: '100%', height: '100%' },
   bottomPanel: {
-    height: 130,
-    marginTop: 8,
-    paddingHorizontal: 14,
-    paddingTop: 10,
-    paddingBottom: 14,
+    height: 96,
+    marginTop: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
     backgroundColor: '#f7f7f7',
     flexDirection: 'row',
     alignItems: 'center',
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
   },
   message: {
     position: 'absolute',
@@ -181,61 +161,65 @@ const styles = StyleSheet.create({
     padding: 10,
     textAlign: 'center',
   },
-  thumbnailRow: { alignItems: 'center', gap: 12, paddingRight: 12 },
+  thumbnailRow: { alignItems: 'center', gap: 8, paddingRight: 10 },
   thumbnailScroller: { flex: 1 },
   selectedThumbnail: {
     borderWidth: 3,
-    borderColor: '#ff6b00',
-    borderRadius: 9,
-    padding: 3,
+    borderColor: '#20a9d6',
+    borderRadius: 7,
+    padding: 2,
     backgroundColor: '#fff',
   },
-  thumbnail: { width: 54, height: 72, borderRadius: 5, backgroundColor: '#ddd' },
-  smallAction: {
-    width: 58,
-    height: 72,
-    borderRadius: 14,
-    backgroundColor: '#e9e9e9',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 1,
+  thumbnailFrame: {
+    borderWidth: 2,
+    borderColor: 'transparent',
+    borderRadius: 7,
+    padding: 3,
   },
-  smallActionIcon: { color: '#171717', fontSize: 27, lineHeight: 29 },
-  smallActionLabel: { color: '#333', fontSize: 11, fontWeight: '600' },
+  thumbnail: {
+    width: 44,
+    height: 58,
+    borderRadius: 4,
+    backgroundColor: '#ddd',
+  },
   actions: {
     marginLeft: 'auto',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
-  addButton: {
-    width: 66,
-    height: 66,
-    borderRadius: 33,
-    backgroundColor: '#202124',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  addIcon: { color: '#fff', fontSize: 35, fontWeight: '200', lineHeight: 31 },
-  addLabel: { color: '#fff', fontSize: 10, fontWeight: '700' },
   uploadButton: {
-    width: 74,
-    height: 74,
-    borderRadius: 37,
-    backgroundColor: '#ff6b00',
+    minWidth: 92,
+    height: 46,
+    borderRadius: 23,
+    paddingHorizontal: 8,
+    backgroundColor: '#168fbe',
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#ff6b00',
+    gap: 6,
+    shadowColor: '#0878a9',
     shadowOpacity: 0.28,
     shadowRadius: 7,
+    shadowOffset: { width: 0, height: 4 },
     elevation: 5,
+  },
+  uploadIconCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,.72)',
+    backgroundColor: 'rgba(255,255,255,.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   uploadIcon: {
     color: '#fff',
-    fontSize: 36,
-    fontWeight: '300',
-    lineHeight: 34,
+    fontSize: 20,
+    fontWeight: '500',
+    lineHeight: 22,
   },
-  uploadLabel: { color: '#fff', fontSize: 11, fontWeight: '800' },
+  uploadLabel: { color: '#fff', fontSize: 13, fontWeight: '700' },
   disabled: { opacity: 0.45 },
 });

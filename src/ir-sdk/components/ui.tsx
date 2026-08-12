@@ -57,10 +57,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   primary: {
-    backgroundColor: '#a65aff',
+    backgroundColor: '#168fbe',
   },
   secondary: {
-    backgroundColor: '#3d3747',
+    backgroundColor: '#e8f5fa',
   },
   actionText: {
     fontWeight: '700',
@@ -70,7 +70,7 @@ const styles = StyleSheet.create({
     color: '#fff',
   },
   secondaryText: {
-    color: '#f2ebff',
+    color: '#176e92',
   },
   iconButton: {
     width: 40,

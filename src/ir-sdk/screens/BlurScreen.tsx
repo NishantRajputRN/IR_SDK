@@ -5,7 +5,7 @@ import { imageProcessing } from '../native/ImageProcessing';
 import { useAudit } from '../context/AuditContext';
 
 export function BlurScreen() {
-  const { imageUri: uri, setBlur, goToStep } = useAudit();
+  const { imageUri: uri, setBlur, goToStep, saveCurrentImage } = useAudit();
   const [loading, setLoading] = useState(true);
   const [blurry, setBlurry] = useState(false);
 
@@ -50,18 +50,15 @@ export function BlurScreen() {
           </Text>
           <ActionButton label="Retake" onPress={() => goToStep('camera')} />
           <ActionButton
-            label="Continue anyway"
-            onPress={() => goToStep('review')}
+            label="Use photo"
+            onPress={saveCurrentImage}
             variant="secondary"
           />
         </View>
       ) : (
         <View style={styles.warning}>
           <Text style={styles.ok}>Sharpness check passed</Text>
-          <ActionButton
-            label="Continue to review"
-            onPress={() => goToStep('review')}
-          />
+          <ActionButton label="Use photo" onPress={saveCurrentImage} />
         </View>
       )}
     </View>

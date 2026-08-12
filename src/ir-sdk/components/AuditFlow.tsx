@@ -1,7 +1,6 @@
 import { OrientationScreen } from '../screens/OrientationScreen';
 import { CameraScreen } from '../screens/CameraScreen';
 import { CropScreen } from '../screens/CropScreen';
-import { BlurScreen } from '../screens/BlurScreen';
 import { ReviewScreen } from '../screens/ReviewScreen';
 import { useAudit } from '../context/AuditContext';
 
@@ -16,7 +15,7 @@ export function AuditFlow() {
     case 'crop':
       return <CropScreen />;
     case 'blur':
-      return <BlurScreen />;
+      return <CropScreen />;
     case 'review':
       return <ReviewScreen />;
     default:

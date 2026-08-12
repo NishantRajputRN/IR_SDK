@@ -45,6 +45,7 @@ type AuditState = {
 };
 
 type AuditContextValue = AuditState & {
+  capturedImages: AuditResult[];
   uploadUrl: string;
   setOrientation: (orientation: CaptureOrientation) => void;
   setImage: (uri: string) => void;
@@ -57,6 +58,7 @@ type AuditContextValue = AuditState & {
     error?: string;
   }) => void;
   resetAudit: () => void;
+  saveCurrentImage: (overrides?: Partial<AuditResult>) => void;
   goToStep: (step: AuditStep) => void;
   onComplete?: (result: AuditResult) => void;
   onFinish?: () => void | Promise<void>;
@@ -86,6 +88,7 @@ export function AuditProvider({
     uploadStatus: 'idle',
     uploadProgress: 0,
   });
+  const [capturedImages, setCapturedImages] = useState<AuditResult[]>([]);
 
   const setOrientation = useCallback((orientation: CaptureOrientation) => {
     setState((current) => ({ ...current, orientation }));
@@ -143,6 +146,37 @@ export function AuditProvider({
     }));
   }, []);
 
+  const saveCurrentImage = useCallback(
+    (overrides?: Partial<AuditResult>) => {
+      const imageUri = overrides?.imageUri ?? state.imageUri;
+      if (!imageUri) return;
+      const result: AuditResult = {
+        imageUri,
+        orientation: overrides?.orientation ?? state.orientation,
+        crop: overrides?.crop ?? state.crop,
+        blur: overrides?.blur ?? state.blur,
+        metadata: overrides?.metadata ?? state.metadata,
+      };
+      setCapturedImages((current) =>
+        current.some((image) => image.imageUri === result.imageUri)
+          ? current
+          : [...current, result]
+      );
+      onComplete?.(result);
+      setState((current) => ({
+        step: 'camera',
+        orientation: current.orientation,
+        metadata: {
+          ...current.metadata,
+          imageCounter: current.metadata.imageCounter + 1,
+        },
+        uploadStatus: 'idle',
+        uploadProgress: 0,
+      }));
+    },
+    [onComplete, state]
+  );
+
   const goToStep = useCallback((step: AuditStep) => {
     setState((current) => ({ ...current, step }));
   }, []);
@@ -150,6 +184,7 @@ export function AuditProvider({
   const value = useMemo<AuditContextValue>(
     () => ({
       ...state,
+      capturedImages,
       uploadUrl,
       setOrientation,
       setImage,
@@ -158,6 +193,7 @@ export function AuditProvider({
       setBlur,
       setUpload,
       resetAudit,
+      saveCurrentImage,
       goToStep,
       onComplete,
       onFinish,
@@ -165,6 +201,7 @@ export function AuditProvider({
     }),
     [
       state,
+      capturedImages,
       uploadUrl,
       setOrientation,
       setImage,
@@ -173,6 +210,7 @@ export function AuditProvider({
       setBlur,
       setUpload,
       resetAudit,
+      saveCurrentImage,
       goToStep,
       onComplete,
       onFinish,
