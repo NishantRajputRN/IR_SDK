@@ -6,8 +6,6 @@ const DEFAULT_START_UPLOAD_URL =
   'https://shelfassure.parinaam.in/api/uploads/StartUpload';
 const DEFAULT_CONFIRM_UPLOAD_URL =
   'https://shelfassure.parinaam.in/api/uploads/confirm';
-const DEFAULT_FILE_URL_BASE =
-  'https://shelfassure.parinaam.in/api/uploads/files/cpmindia';
 const SESSION_QUEUE_KEY = '@ir-sdk/session-upload-queue-v1';
 const PRESIGNED_URL_MAX_AGE_MS = 23 * 60 * 60 * 1000;
 
@@ -92,14 +90,22 @@ async function parseJsonResponse<T>(response: Response, operation: string) {
   return (await response.json()) as T;
 }
 
-const publicUrls = (batch: UploadBatch) =>
-  batch.uploads.map(
-    ({ object_key }) =>
-      `${DEFAULT_FILE_URL_BASE}/${object_key
-        .split('/')
-        .map(encodeURIComponent)
-        .join('/')}`
-  );
+export type SessionImageUrls = string[] & {
+  batchId?: string;
+  batch_id?: string;
+};
+
+const sessionResult = (
+  urls: string[],
+  batchId?: string
+): SessionImageUrls => {
+  const result = urls as SessionImageUrls;
+  if (batchId) {
+    result.batchId = batchId;
+    result.batch_id = batchId;
+  }
+  return result;
+};
 
 async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   const response = await fetch(DEFAULT_START_UPLOAD_URL, {
@@ -187,14 +193,11 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
       );
     }
 
-    const urls = publicUrls(batch);
+    // The host application renders and persists these images after the SDK
+    // closes, so return durable local device URIs instead of server URLs.
+    const urls = job.images.map(({ imageUri }) => imageUri);
     await removeJob(job.id);
-    await Promise.all(
-      job.images.map(({ imageUri }) =>
-        durableFiles.delete(imageUri).catch(() => false)
-      )
-    );
-    return urls;
+    return sessionResult(urls, batch.batch_id);
   } finally {
     activeJobIds.delete(job.id);
   }
@@ -206,11 +209,15 @@ async function recordFailure(job: StoredSessionUpload, error: unknown) {
   await updateJob(job);
 }
 
-/** Persists a session before attempting upload, so offline captures are retained. */
+/**
+ * Persists and queues a session, obtains the real server batch ID, then
+ * returns. Image PUTs and confirmation are intentionally detached so the
+ * camera modal closes before the potentially long upload work completes.
+ */
 export async function uploadSessionImages(
   images: AuditResult[],
   options: SessionUploadOptions
-): Promise<string[]> {
+): Promise<SessionImageUrls> {
   if (images.length === 0) return [];
 
   const persistentImages = await Promise.all(
@@ -230,14 +237,27 @@ export async function uploadSessionImages(
   };
   await saveQueue([...(await readQueue()), job]);
 
+  let batch: UploadBatch | undefined;
   try {
-    return await processJob(job);
+    // StartUpload is the only network request that blocks closing the SDK. Its
+    // batch_id must be returned to the host by IRAdapter.startSession().
+    batch = await createBatch(job);
   } catch (error) {
     await recordFailure(job, error);
-    return job.batch
-      ? publicUrls(job.batch)
-      : persistentImages.map(({ imageUri }) => imageUri);
   }
+
+  void processJob(job).catch(async (error) => {
+    try {
+      await recordFailure(job, error);
+    } catch {
+      // The durable queue was already written before upload started. A later
+      // foreground retry can recover even if updating lastError fails.
+    }
+  });
+  return sessionResult(
+    persistentImages.map(({ imageUri }) => imageUri),
+    batch?.batch_id
+  );
 }
 
 /** Retries every persisted job. Safe to call repeatedly or on app foreground. */

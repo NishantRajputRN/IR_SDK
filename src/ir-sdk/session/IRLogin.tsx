@@ -8,6 +8,7 @@ import {
   getPendingSessionUploads,
   retryPendingSessionUploads,
   type SessionUploadOptions,
+  type SessionImageUrls,
 } from '../services/sessionUpload';
 
 export type IRSessionOptions = SessionUploadOptions;
@@ -18,7 +19,7 @@ type ActiveSession = {
 };
 
 type PendingSession = ActiveSession & {
-  resolve: (imageUrls: string[]) => void;
+  resolve: (imageUrls: SessionImageUrls) => void;
 };
 
 type Listener = (session?: ActiveSession) => void;
@@ -34,7 +35,7 @@ function emitSession() {
   listeners.forEach((listener) => listener(active));
 }
 
-function finishSession(imageUrls: string[]) {
+function finishSession(imageUrls: SessionImageUrls) {
   const session = pendingSession;
   if (!session) {
     return;
@@ -47,7 +48,7 @@ function finishSession(imageUrls: string[]) {
 
 /** Imperative entry point for opening the image capture flow. */
 export const IRLogin = {
-  StartIRSession(options: IRSessionOptions): Promise<string[]> {
+  StartIRSession(options: IRSessionOptions): Promise<SessionImageUrls> {
     if (pendingSession) {
       return Promise.reject(new Error('An IR session is already active.'));
     }
