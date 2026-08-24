@@ -13,6 +13,7 @@ export {
   retryPendingSessionUploads,
   uploadSessionImages,
 } from './services/sessionUpload';
+export { saveStoreData } from './services/storeData';
 export { IRLogin, IRSessionHost } from './session/IRLogin';
 export type {
   AuditStep,
@@ -31,3 +32,7 @@ export type {
   PendingSessionUpload,
   SessionUploadOptions,
 } from './services/sessionUpload';
+export type {
+  SaveStoreDataOptions,
+  StoreDataPayload,
+} from './services/storeData';

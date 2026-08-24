@@ -10,6 +10,11 @@ import {
   type SessionUploadOptions,
   type SessionImageUrls,
 } from '../services/sessionUpload';
+import {
+  saveStoreData,
+  type SaveStoreDataOptions,
+  type StoreDataPayload,
+} from '../services/storeData';
 
 export type IRSessionOptions = SessionUploadOptions;
 
@@ -71,6 +76,12 @@ export const IRLogin = {
   },
   retryPendingUploads: retryPendingSessionUploads,
   getPendingUploads: getPendingSessionUploads,
+  saveStoreData(
+    payload: StoreDataPayload,
+    options?: SaveStoreDataOptions
+  ): Promise<unknown> {
+    return saveStoreData(payload, options);
+  },
 };
 
 /**

@@ -14,6 +14,7 @@ export {
   uploadSessionImages,
   getPendingSessionUploads,
   retryPendingSessionUploads,
+  saveStoreData,
   IRLogin,
   IRSessionHost,
 } from './ir-sdk';
@@ -29,4 +30,6 @@ export type {
   IRSessionOptions,
   PendingSessionUpload,
   SessionUploadOptions,
+  SaveStoreDataOptions,
+  StoreDataPayload,
 } from './ir-sdk';
