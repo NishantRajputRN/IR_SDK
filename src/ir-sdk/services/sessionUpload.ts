@@ -38,6 +38,8 @@ export type SessionUploadOptions = {
   category_id: string;
   category_name: string;
   shelf_type: string;
+  /** Existing server batch to append images to when resuming capture. */
+  batch_id?: string;
 };
 
 export type PendingSessionUpload = {
@@ -111,7 +113,10 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   const response = await fetch(DEFAULT_START_UPLOAD_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ image_count: job.images.length }),
+    body: JSON.stringify({
+      image_count: job.images.length,
+      ...(job.options.batch_id ? { batch_id: job.options.batch_id } : {}),
+    }),
   });
   const result = await parseJsonResponse<StartUploadResponse>(
     response,
@@ -120,6 +125,7 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   if (
     result.status !== 'ok' ||
     !result.batch_id ||
+    (job.options.batch_id && result.batch_id !== job.options.batch_id) ||
     result.uploads.length !== job.images.length
   ) {
     throw new Error('StartUpload returned an invalid upload batch.');

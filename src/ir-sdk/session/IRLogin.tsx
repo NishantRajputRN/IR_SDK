@@ -74,6 +74,19 @@ export const IRLogin = {
       emitSession();
     });
   },
+  ResumeIRSession(
+    batchId: string,
+    options: IRSessionOptions
+  ): Promise<SessionImageUrls> {
+    const normalizedBatchId = String(batchId || '').trim();
+    if (!normalizedBatchId) {
+      return Promise.reject(new Error('A batch ID is required to resume an IR session.'));
+    }
+    return IRLogin.StartIRSession({
+      ...options,
+      batch_id: normalizedBatchId,
+    });
+  },
   retryPendingUploads: retryPendingSessionUploads,
   getPendingUploads: getPendingSessionUploads,
   saveStoreData(
