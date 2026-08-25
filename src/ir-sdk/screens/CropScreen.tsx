@@ -6,6 +6,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useAudit } from '../context/AuditContext';
@@ -33,6 +34,8 @@ export function CropScreen() {
   const [cropChecked, setCropChecked] = useState(false);
   const [message, setMessage] = useState<string>();
   const [canvasSize, setCanvasSize] = useState({ width: 1, height: 1 });
+  const { width, height } = useWindowDimensions();
+  const isLandscape = width > height;
   const rectRef = useRef<CropRectPercent>(INITIAL_RECT);
   const gestureStartRect = useRef<CropRectPercent>(INITIAL_RECT);
 
@@ -208,15 +211,19 @@ export function CropScreen() {
   };
 
   return (
-    <View style={styles.page}>
-      <View style={styles.header}>
+    <View style={[styles.page, isLandscape && styles.landscapePage]}>
+      <View style={[styles.header, isLandscape && styles.landscapeHeader]}>
         <View style={styles.headerSpacer} />
-        <Text style={styles.title}>Crop &amp; Review</Text>
+        <Text style={[styles.title, isLandscape && styles.landscapeTitle]}>
+          Crop &amp; Review
+        </Text>
         <Pressable
           accessibilityLabel="Retake image"
           onPress={() => goToStep('camera')}
         >
-          <Text style={styles.close}>×</Text>
+          <Text style={[styles.close, isLandscape && styles.landscapeClose]}>
+            ×
+          </Text>
         </Pressable>
       </View>
 
@@ -278,6 +285,7 @@ export function CropScreen() {
         <View
           style={[
             styles.blurStatus,
+            isLandscape && styles.landscapeBlurStatus,
             isBlurry ? styles.blurWarning : styles.checkingStatus,
           ]}
         >
@@ -290,23 +298,23 @@ export function CropScreen() {
         </View>
       )}
 
-      <View style={styles.zoomRow}>
+      <View style={[styles.zoomRow, isLandscape && styles.landscapeZoomRow]}>
         <Pressable
           onPress={() => setZoom((value) => Math.max(1, value - 0.15))}
-          style={styles.zoomButton}
+          style={[styles.zoomButton, isLandscape && styles.landscapeZoomButton]}
         >
           <Text style={styles.zoomButtonText}>−</Text>
         </Pressable>
         <Text style={styles.zoomText}>{zoom.toFixed(1)}×</Text>
         <Pressable
           onPress={() => setZoom((value) => Math.min(3, value + 0.15))}
-          style={styles.zoomButton}
+          style={[styles.zoomButton, isLandscape && styles.landscapeZoomButton]}
         >
           <Text style={styles.zoomButtonText}>+</Text>
         </Pressable>
       </View>
 
-      <View style={styles.actions}>
+      <View style={[styles.actions, isLandscape && styles.landscapeActions]}>
         <Pressable
           disabled={processing}
           onPress={() => {
@@ -314,36 +322,90 @@ export function CropScreen() {
             setZoom(1);
             setCropChecked(false);
           }}
-          style={styles.action}
+          style={[styles.action, isLandscape && styles.landscapeAction]}
         >
-          <Text style={styles.actionIcon}>↶</Text>
-          <Text style={styles.actionText}>Reset</Text>
+          <Text
+            style={[
+              styles.actionIcon,
+              isLandscape && styles.landscapeActionIcon,
+            ]}
+          >
+            ↶
+          </Text>
+          <Text
+            style={[
+              styles.actionText,
+              isLandscape && styles.landscapeActionText,
+            ]}
+          >
+            Reset
+          </Text>
         </Pressable>
         <Pressable
           disabled={processing}
           onPress={() => goToStep('camera')}
-          style={styles.action}
+          style={[styles.action, isLandscape && styles.landscapeAction]}
         >
-          <Text style={styles.actionIcon}>↩</Text>
-          <Text style={styles.actionText}>Retake</Text>
+          <Text
+            style={[
+              styles.actionIcon,
+              isLandscape && styles.landscapeActionIcon,
+            ]}
+          >
+            ↩
+          </Text>
+          <Text
+            style={[
+              styles.actionText,
+              isLandscape && styles.landscapeActionText,
+            ]}
+          >
+            Retake
+          </Text>
         </Pressable>
         {isBlurry && cropChecked && !checking ? (
           <Pressable
             disabled={processing}
             onPress={() => saveCurrentImage()}
-            style={styles.action}
+            style={[styles.action, isLandscape && styles.landscapeAction]}
           >
-            <Text style={styles.actionIcon}>✓</Text>
-            <Text style={styles.actionText}>Use anyway</Text>
+            <Text
+              style={[
+                styles.actionIcon,
+                isLandscape && styles.landscapeActionIcon,
+              ]}
+            >
+              ✓
+            </Text>
+            <Text
+              style={[
+                styles.actionText,
+                isLandscape && styles.landscapeActionText,
+              ]}
+            >
+              Use anyway
+            </Text>
           </Pressable>
         ) : (
           <Pressable
             disabled={checking || processing}
             onPress={applyCropAndCheck}
-            style={styles.action}
+            style={[styles.action, isLandscape && styles.landscapeAction]}
           >
-            <Text style={styles.actionIcon}>✓</Text>
-            <Text style={styles.actionText}>
+            <Text
+              style={[
+                styles.actionIcon,
+                isLandscape && styles.landscapeActionIcon,
+              ]}
+            >
+              ✓
+            </Text>
+            <Text
+              style={[
+                styles.actionText,
+                isLandscape && styles.landscapeActionText,
+              ]}
+            >
               {processing ? 'Checking' : 'Done'}
             </Text>
           </Pressable>
@@ -451,4 +513,15 @@ const styles = StyleSheet.create({
   action: { minWidth: 82, alignItems: 'center', gap: 4 },
   actionIcon: { color: '#fff', fontSize: 27 },
   actionText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  landscapePage: { paddingTop: 0 },
+  landscapeHeader: { height: 58, paddingHorizontal: 20 },
+  landscapeTitle: { fontSize: 18 },
+  landscapeClose: { fontSize: 38, lineHeight: 40 },
+  landscapeBlurStatus: { minHeight: 34, paddingVertical: 4 },
+  landscapeZoomRow: { height: 46, gap: 14 },
+  landscapeZoomButton: { width: 32, height: 32, borderRadius: 16 },
+  landscapeActions: { height: 62 },
+  landscapeAction: { minWidth: 72, gap: 0 },
+  landscapeActionIcon: { fontSize: 22, lineHeight: 24 },
+  landscapeActionText: { fontSize: 12 },
 });

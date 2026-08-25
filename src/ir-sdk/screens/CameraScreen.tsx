@@ -228,7 +228,52 @@ export function CameraScreen() {
               {busy && <ActivityIndicator color="#168fbe" />}
             </View>
           </Pressable>
-          <View style={styles.landscapeControlSpacer} />
+          {capturedImages.length > 0 ? (
+            <Pressable
+              accessibilityLabel={`View ${capturedImages.length} captured images`}
+              onPress={() => goToStep('review')}
+              style={[styles.galleryButton, styles.landscapeGalleryButton]}
+            >
+              <Image
+                source={{
+                  uri: capturedImages[capturedImages.length - 1]?.imageUri,
+                }}
+                style={styles.galleryThumbnail}
+              />
+              <View style={styles.galleryCount}>
+                <Text style={styles.galleryCountText}>
+                  {capturedImages.length}
+                </Text>
+              </View>
+            </Pressable>
+          ) : (
+            <View style={styles.landscapeSideControl} />
+          )}
+          {capturedImages.length > 0 && onFinish ? (
+            <Pressable
+              accessibilityLabel={`Upload ${capturedImages.length} captured images`}
+              disabled={uploading || busy}
+              onPress={uploadImages}
+              style={[
+                styles.cameraUploadButton,
+                styles.landscapeUploadButton,
+                (uploading || busy) && styles.disabled,
+              ]}
+            >
+              {uploading ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <View style={styles.landscapeUploadIconCircle}>
+                  <Text style={styles.cameraUploadIcon}>↑</Text>
+                </View>
+              )}
+              <Text style={styles.cameraUploadLabel}>
+                {uploading ? 'Uploading' : 'Upload'}
+              </Text>
+            </Pressable>
+          ) : (
+            <View style={styles.landscapeSideControl} />
+          )}
         </View>
       </View>
     );
@@ -632,5 +677,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  landscapeControlSpacer: { height: 48 },
+  landscapeGalleryButton: { width: 50, height: 50, borderRadius: 10 },
+  landscapeUploadButton: { width: 54, height: 54, borderRadius: 15 },
+  landscapeUploadIconCircle: {
+    width: 25,
+    height: 25,
+    borderRadius: 13,
+    borderWidth: 1.5,
+    borderColor: '#fff',
+    backgroundColor: 'rgba(255,255,255,.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  landscapeSideControl: { width: 50, height: 50 },
 });
