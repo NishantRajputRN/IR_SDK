@@ -10,6 +10,7 @@ export { ReviewScreen } from './screens/ReviewScreen';
 export { uploadQueue } from './services/uploadQueue';
 export {
   getPendingSessionUploads,
+  getBatchIdForImages,
   retryPendingSessionUploads,
   uploadSessionImages,
 } from './services/sessionUpload';

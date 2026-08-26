@@ -1,9 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { AuditResult } from '../context/AuditContext';
+import type { CaptureOrientation } from '../types/audit';
 import { durableFiles } from '../native/DurableFiles';
 import { getSDKAccessToken, getSDKAuthSession } from './auth';
 
 const SESSION_QUEUE_KEY = '@ir-sdk/session-upload-queue-v1';
+const SESSION_ORIENTATION_KEY = '@ir-sdk/session-orientations-v1';
+const SESSION_BATCH_MAP_KEY = '@ir-sdk/session-batch-map-v1';
 const PRESIGNED_URL_MAX_AGE_MS = 23 * 60 * 60 * 1000;
 
 type UploadTarget = {
@@ -37,7 +40,76 @@ export type SessionUploadOptions = {
   shelf_type: string;
   /** Existing server batch to append images to when resuming capture. */
   batch_id?: string;
+  /** Orientation restored from the original capture session. */
+  capture_orientation?: CaptureOrientation;
 };
+
+type StoredSessionOrientations = Record<string, CaptureOrientation>;
+type StoredSessionBatchMap = Record<string, string>;
+
+async function saveImageBatchMap(images: AuditResult[], batchId: string) {
+  if (!batchId) return;
+  try {
+    const stored = await AsyncStorage.getItem(SESSION_BATCH_MAP_KEY);
+    const batchMap: StoredSessionBatchMap = stored
+      ? (JSON.parse(stored) as StoredSessionBatchMap)
+      : {};
+    images.forEach(({ imageUri }) => {
+      if (imageUri) batchMap[imageUri] = batchId;
+    });
+    await AsyncStorage.setItem(SESSION_BATCH_MAP_KEY, JSON.stringify(batchMap));
+  } catch {
+    // Recovery metadata must not interrupt upload processing.
+  }
+}
+
+export async function getBatchIdForImages(imageUris: string[]) {
+  try {
+    const stored = await AsyncStorage.getItem(SESSION_BATCH_MAP_KEY);
+    if (!stored) return '';
+    const batchMap = JSON.parse(stored) as StoredSessionBatchMap;
+    return String(imageUris.map((uri) => batchMap[uri]).find(Boolean) || '');
+  } catch {
+    return '';
+  }
+}
+
+async function saveSessionOrientation(
+  batchId: string,
+  orientation?: CaptureOrientation
+) {
+  if (!batchId || !orientation) return;
+  try {
+    const stored = await AsyncStorage.getItem(SESSION_ORIENTATION_KEY);
+    const orientations: StoredSessionOrientations = stored
+      ? (JSON.parse(stored) as StoredSessionOrientations)
+      : {};
+    orientations[batchId] = orientation;
+    await AsyncStorage.setItem(
+      SESSION_ORIENTATION_KEY,
+      JSON.stringify(orientations)
+    );
+  } catch {
+    // Orientation persistence must not interrupt image upload processing.
+  }
+}
+
+export async function getSessionOrientation(
+  batchId: string
+): Promise<CaptureOrientation | undefined> {
+  try {
+    const stored = await AsyncStorage.getItem(SESSION_ORIENTATION_KEY);
+    if (!stored) return undefined;
+    const orientation = (JSON.parse(stored) as StoredSessionOrientations)[
+      batchId
+    ];
+    return orientation === 'portrait' || orientation === 'landscape'
+      ? orientation
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export type PendingSessionUpload = {
   id: string;
@@ -94,10 +166,7 @@ export type SessionImageUrls = string[] & {
   batch_id?: string;
 };
 
-const sessionResult = (
-  urls: string[],
-  batchId?: string
-): SessionImageUrls => {
+const sessionResult = (urls: string[], batchId?: string): SessionImageUrls => {
   const result = urls as SessionImageUrls;
   if (batchId) {
     result.batchId = batchId;
@@ -110,17 +179,20 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   const authSession = await getSDKAuthSession();
   if (!authSession) throw new Error('IR SDK is not initialized.');
   const accessToken = await getSDKAccessToken();
-  const response = await fetch(`${authSession.apiBaseUrl}/uploads/StartUpload`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify({
-      image_count: job.images.length,
-      ...(job.options.batch_id ? { batch_id: job.options.batch_id } : {}),
-    }),
-  });
+  const response = await fetch(
+    `${authSession.apiBaseUrl}/uploads/StartUpload`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        image_count: job.images.length,
+        ...(job.options.batch_id ? { batch_id: job.options.batch_id } : {}),
+      }),
+    }
+  );
   const result = await parseJsonResponse<StartUploadResponse>(
     response,
     'Starting upload'
@@ -140,6 +212,11 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   };
   job.batch = batch;
   await updateJob(job);
+  await saveImageBatchMap(job.images, batch.batch_id);
+  await saveSessionOrientation(
+    batch.batch_id,
+    job.images[0]?.orientation ?? job.options.capture_orientation
+  );
   return batch;
 }
 
@@ -180,27 +257,30 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
     const authSession = await getSDKAuthSession();
     const accessToken = await getSDKAccessToken();
     if (!authSession) throw new Error('IR SDK is not initialized.');
-    const confirmResponse = await fetch(`${authSession.apiBaseUrl}/uploads/confirm`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        batch_id: batch.batch_id,
-        metadata: job.options.metadata,
-        app_version: job.options.app_version,
-        image_count: String(job.images.length),
-        user_id: authSession?.appUserId || job.options.user_id,
-        store_id: job.options.store_id,
-        project_id: authSession?.projectId || job.options.project_id,
-        app_id: job.options.app_id,
-        category_id: job.options.category_id,
-        category_name: job.options.category_name,
-        shelf_type: job.options.shelf_type,
-        images_list: batch.uploads.map(({ object_key }) => ({ object_key })),
-      }),
-    });
+    const confirmResponse = await fetch(
+      `${authSession.apiBaseUrl}/uploads/confirm`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          batch_id: batch.batch_id,
+          metadata: job.options.metadata,
+          app_version: job.options.app_version,
+          image_count: String(job.images.length),
+          user_id: authSession?.appUserId || job.options.user_id,
+          store_id: job.options.store_id,
+          project_id: authSession?.projectId || job.options.project_id,
+          app_id: job.options.app_id,
+          category_id: job.options.category_id,
+          category_name: job.options.category_name,
+          shelf_type: job.options.shelf_type,
+          images_list: batch.uploads.map(({ object_key }) => ({ object_key })),
+        }),
+      }
+    );
     if (!confirmResponse.ok) {
       const responseBody = await confirmResponse.text();
       throw new Error(

@@ -6,6 +6,8 @@ import { AuditSDK } from '../components/AuditSDK';
 import {
   uploadSessionImages,
   getPendingSessionUploads,
+  getBatchIdForImages,
+  getSessionOrientation,
   retryPendingSessionUploads,
   type SessionUploadOptions,
   type SessionImageUrls,
@@ -37,6 +39,7 @@ type Listener = (session?: ActiveSession) => void;
 
 let nextSessionId = 1;
 let pendingSession: PendingSession | undefined;
+let lastCompletedBatchId = '';
 const listeners = new Set<Listener>();
 let authenticationStatus:
   'uninitialized' | 'authenticating' | 'authenticated' | 'offline' | 'failed' =
@@ -56,6 +59,9 @@ function finishSession(imageUrls: SessionImageUrls) {
     return;
   }
   Orientation.unlockAllOrientations();
+  lastCompletedBatchId = String(
+    imageUrls.batch_id || imageUrls.batchId || ''
+  ).trim();
   pendingSession = undefined;
   emitSession();
   session.resolve(imageUrls);
@@ -105,6 +111,10 @@ export const IRLogin = {
     }
   },
   getAuthSession: getSDKAuthSession,
+  getLastSessionBatchId() {
+    return lastCompletedBatchId;
+  },
+  getBatchIdForImages,
   async clearAuth() {
     authenticationStatus = 'uninitialized';
     authenticationError = '';
@@ -148,7 +158,7 @@ export const IRLogin = {
       emitSession();
     });
   },
-  ResumeIRSession(
+  async ResumeIRSession(
     batchId: string,
     options: IRSessionOptions
   ): Promise<SessionImageUrls> {
@@ -158,9 +168,13 @@ export const IRLogin = {
         new Error('A batch ID is required to resume an IR session.')
       );
     }
+    const captureOrientation = await getSessionOrientation(normalizedBatchId);
     return IRLogin.StartIRSession({
       ...options,
       batch_id: normalizedBatchId,
+      ...(captureOrientation
+        ? { capture_orientation: captureOrientation }
+        : {}),
     });
   },
   retryPendingUploads: retryPendingSessionUploads,
@@ -268,6 +282,7 @@ export function IRSessionHost() {
               shelfType: session.options.shelf_type,
               imageCounter: 1,
             }}
+            initialOrientation={session.options.capture_orientation}
             onComplete={completeImage}
             onFinish={finish}
             onClose={() => finishSession([])}

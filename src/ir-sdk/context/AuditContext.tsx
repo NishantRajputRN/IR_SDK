@@ -26,6 +26,7 @@ export type AuditResult = {
 
 export type AuditSDKConfig = {
   metadata?: Partial<AuditMetadata>;
+  initialOrientation?: CaptureOrientation;
   uploadUrl?: string;
   onComplete?: (result: AuditResult) => void;
   onFinish?: () => void | Promise<void>;
@@ -35,6 +36,7 @@ export type AuditSDKConfig = {
 type AuditState = {
   step: AuditStep;
   orientation: CaptureOrientation;
+  orientationSelected: boolean;
   imageUri?: string;
   crop?: CropRect;
   blur?: BlurResult;
@@ -76,14 +78,16 @@ const AuditContext = createContext<AuditContextValue | null>(null);
 export function AuditProvider({
   children,
   metadata,
+  initialOrientation,
   uploadUrl = 'https://example.com/api/shelf-audits',
   onComplete,
   onFinish,
   onClose,
 }: AuditSDKConfig & { children: ReactNode }) {
   const [state, setState] = useState<AuditState>({
-    step: 'orientation',
-    orientation: 'portrait',
+    step: 'camera',
+    orientation: initialOrientation ?? 'portrait',
+    orientationSelected: Boolean(initialOrientation),
     metadata: { ...defaultMetadata, ...metadata },
     uploadStatus: 'idle',
     uploadProgress: 0,
@@ -91,7 +95,11 @@ export function AuditProvider({
   const [capturedImages, setCapturedImages] = useState<AuditResult[]>([]);
 
   const setOrientation = useCallback((orientation: CaptureOrientation) => {
-    setState((current) => ({ ...current, orientation }));
+    setState((current) => ({
+      ...current,
+      orientation,
+      orientationSelected: true,
+    }));
   }, []);
 
   const setImage = useCallback((imageUri: string) => {
@@ -135,8 +143,9 @@ export function AuditProvider({
 
   const resetAudit = useCallback(() => {
     setState((current) => ({
-      step: 'orientation',
+      step: 'camera',
       orientation: current.orientation,
+      orientationSelected: current.orientationSelected,
       metadata: {
         ...current.metadata,
         imageCounter: current.metadata.imageCounter + 1,
@@ -166,6 +175,7 @@ export function AuditProvider({
       setState((current) => ({
         step: 'camera',
         orientation: current.orientation,
+        orientationSelected: current.orientationSelected,
         metadata: {
           ...current.metadata,
           imageCounter: current.metadata.imageCounter + 1,

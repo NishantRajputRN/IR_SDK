@@ -1,4 +1,3 @@
-import { OrientationScreen } from '../screens/OrientationScreen';
 import { CameraScreen } from '../screens/CameraScreen';
 import { CropScreen } from '../screens/CropScreen';
 import { ReviewScreen } from '../screens/ReviewScreen';
@@ -8,8 +7,6 @@ export function AuditFlow() {
   const { step } = useAudit();
 
   switch (step) {
-    case 'orientation':
-      return <OrientationScreen />;
     case 'camera':
       return <CameraScreen />;
     case 'crop':
@@ -19,6 +16,6 @@ export function AuditFlow() {
     case 'review':
       return <ReviewScreen />;
     default:
-      return <OrientationScreen />;
+      return <CameraScreen />;
   }
 }

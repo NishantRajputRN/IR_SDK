@@ -42,7 +42,9 @@ export function CameraScreen() {
   const {
     metadata,
     orientation,
+    orientationSelected,
     setImage,
+    setOrientation,
     goToStep,
     onClose,
     onFinish,
@@ -51,7 +53,6 @@ export function CameraScreen() {
   const { hasPermission, requestPermission } = useCameraPermission();
   const devices = useCameraDevices();
   const camera = useRef<Camera>(null);
-  const alignment = useAlignment(hasPermission, orientation);
   const [flash, setFlash] = useState<'off' | 'on'>('off');
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -66,8 +67,15 @@ export function CameraScreen() {
   const deviceIsLandscape =
     deviceOrientation === OrientationType['LANDSCAPE-LEFT'] ||
     deviceOrientation === OrientationType['LANDSCAPE-RIGHT'];
+  const captureOrientation = orientationSelected
+    ? orientation
+    : deviceIsLandscape || (!deviceIsPortrait && isLandscape)
+      ? 'landscape'
+      : 'portrait';
+  const alignment = useAlignment(hasPermission, captureOrientation);
   const wrongOrientation =
-    orientation === 'landscape' ? deviceIsPortrait : deviceIsLandscape;
+    orientationSelected &&
+    (orientation === 'landscape' ? deviceIsPortrait : deviceIsLandscape);
 
   const device = devices.find((item) => item.position === 'back') ?? devices[0];
   const format = useCameraFormat(device, [{ photoResolution: 'max' }]);
@@ -95,6 +103,15 @@ export function CameraScreen() {
   useEffect(() => {
     if (!canUseFlash) setFlash('off');
   }, [canUseFlash]);
+
+  useEffect(() => {
+    if (!orientationSelected) return;
+    if (orientation === 'landscape') {
+      Orientation.lockToLandscape();
+    } else {
+      Orientation.lockToPortrait();
+    }
+  }, [orientation, orientationSelected]);
 
   useEffect(() => {
     const updateDeviceOrientation = (nextOrientation: OrientationType) => {
@@ -129,12 +146,19 @@ export function CameraScreen() {
     }
     try {
       setBusy(true);
-      setImage(
-        await captureShelfPhoto(
-          camera.current,
-          canUseFlash && device?.hasFlash ? flash : 'off'
-        )
+      const imageUri = await captureShelfPhoto(
+        camera.current,
+        canUseFlash && device?.hasFlash ? flash : 'off'
       );
+      if (!orientationSelected) {
+        setOrientation(captureOrientation);
+        if (captureOrientation === 'landscape') {
+          Orientation.lockToLandscape();
+        } else {
+          Orientation.lockToPortrait();
+        }
+      }
+      setImage(imageUri);
       goToStep('crop');
     } catch {
       setError('Capture failed. Check camera availability and try again.');
@@ -148,7 +172,7 @@ export function CameraScreen() {
     if (onClose) {
       onClose();
     } else {
-      goToStep('orientation');
+      goToStep('camera');
     }
   };
 
@@ -208,7 +232,7 @@ export function CameraScreen() {
     return (
       <View style={styles.landscapePage}>
         {cameraPreview}
-        <CameraOverlay alignment={alignment} orientation={orientation} />
+        <CameraOverlay alignment={alignment} orientation={captureOrientation} />
 
         <View style={styles.landscapeTopBar}>
           <Pressable
@@ -362,7 +386,7 @@ export function CameraScreen() {
       )}
       <View style={styles.preview}>
         {cameraPreview}
-        <CameraOverlay alignment={alignment} orientation={orientation} />
+        <CameraOverlay alignment={alignment} orientation={captureOrientation} />
       </View>
       <View style={styles.controls}>
         {capturedImages.length > 0 ? (
