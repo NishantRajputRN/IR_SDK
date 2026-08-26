@@ -14,7 +14,7 @@ import {
   useCameraFormat,
   useCameraPermission,
 } from 'react-native-vision-camera';
-import Orientation from 'react-native-orientation-locker';
+import Orientation, { OrientationType } from 'react-native-orientation-locker';
 import { CameraOverlay } from '../components/CameraOverlay';
 import { ActionButton } from '../components/ui';
 import { useAlignment } from '../hooks/useAlignment';
@@ -56,11 +56,18 @@ export function CameraScreen() {
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string>();
+  const [deviceOrientation, setDeviceOrientation] = useState<OrientationType>();
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
 
+  const deviceIsPortrait =
+    deviceOrientation === OrientationType.PORTRAIT ||
+    deviceOrientation === OrientationType['PORTRAIT-UPSIDEDOWN'];
+  const deviceIsLandscape =
+    deviceOrientation === OrientationType['LANDSCAPE-LEFT'] ||
+    deviceOrientation === OrientationType['LANDSCAPE-RIGHT'];
   const wrongOrientation =
-    orientation === 'landscape' ? !isLandscape : isLandscape;
+    orientation === 'landscape' ? deviceIsPortrait : deviceIsLandscape;
 
   const device = devices.find((item) => item.position === 'back') ?? devices[0];
   const format = useCameraFormat(device, [{ photoResolution: 'max' }]);
@@ -88,6 +95,28 @@ export function CameraScreen() {
   useEffect(() => {
     if (!canUseFlash) setFlash('off');
   }, [canUseFlash]);
+
+  useEffect(() => {
+    const updateDeviceOrientation = (nextOrientation: OrientationType) => {
+      // FACE-UP, FACE-DOWN and UNKNOWN do not reliably describe whether the
+      // phone is being held in portrait or landscape. Retain the last valid
+      // physical orientation until the sensor reports a useful value.
+      if (
+        nextOrientation === OrientationType.PORTRAIT ||
+        nextOrientation === OrientationType['PORTRAIT-UPSIDEDOWN'] ||
+        nextOrientation === OrientationType['LANDSCAPE-LEFT'] ||
+        nextOrientation === OrientationType['LANDSCAPE-RIGHT']
+      ) {
+        setDeviceOrientation(nextOrientation);
+      }
+    };
+
+    Orientation.getDeviceOrientation(updateDeviceOrientation);
+    Orientation.addDeviceOrientationListener(updateDeviceOrientation);
+    return () => {
+      Orientation.removeDeviceOrientationListener(updateDeviceOrientation);
+    };
+  }, []);
 
   const capture = async () => {
     if (!hasPermission) {
@@ -216,12 +245,12 @@ export function CameraScreen() {
             </Text>
           </Pressable>
           <Pressable
-            disabled={!device || busy}
+            disabled={!device || busy || wrongOrientation}
             accessibilityLabel="Capture photo"
             onPress={capture}
             style={[
               styles.landscapeShutterRing,
-              (!device || busy) && styles.disabled,
+              (!device || busy || wrongOrientation) && styles.disabled,
             ]}
           >
             <View style={styles.landscapeShutter}>
@@ -275,6 +304,27 @@ export function CameraScreen() {
             <View style={styles.landscapeSideControl} />
           )}
         </View>
+
+        {wrongOrientation && (
+          <View style={styles.orientationScrim}>
+            <View style={styles.orientationDialog}>
+              <View style={styles.warningIconWrap}>
+                <Text style={styles.warningIcon}>↻</Text>
+              </View>
+              <Text style={styles.warningEyebrow}>ORIENTATION REQUIRED</Text>
+              <Text style={styles.warningTitle}>Wrong Device Orientation</Text>
+              <Text style={styles.warningBody}>
+                Please hold your phone in landscape mode before capturing an
+                image.
+              </Text>
+              <View style={styles.modeBadge}>
+                <Text style={styles.modeBadgeText}>
+                  Landscape Mode Required
+                </Text>
+              </View>
+            </View>
+          </View>
+        )}
       </View>
     );
   }
@@ -380,11 +430,14 @@ export function CameraScreen() {
       {wrongOrientation && (
         <View style={styles.orientationScrim}>
           <View style={styles.orientationDialog}>
-            <Text style={styles.warningIcon}>⚠</Text>
+            <View style={styles.warningIconWrap}>
+              <Text style={styles.warningIcon}>↻</Text>
+            </View>
+            <Text style={styles.warningEyebrow}>ORIENTATION REQUIRED</Text>
             <Text style={styles.warningTitle}>Wrong Device Orientation</Text>
             <Text style={styles.warningBody}>
-              Please rotate your device to the selected orientation before
-              continuing.
+              Please hold your phone in {orientation} mode before capturing an
+              image.
             </Text>
             <View style={styles.modeBadge}>
               <Text style={styles.modeBadgeText}>
@@ -549,41 +602,81 @@ const styles = StyleSheet.create({
   cameraUploadLabel: { color: '#fff', fontSize: 10, fontWeight: '800' },
   orientationScrim: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0,0,0,.8)',
+    backgroundColor: 'rgba(4,15,24,.78)',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 28,
+    padding: 20,
+    zIndex: 20,
   },
   orientationDialog: {
     backgroundColor: '#fff',
-    borderRadius: 30,
-    padding: 32,
-    maxWidth: 450,
+    borderRadius: 20,
+    width: '78%',
+    maxWidth: 340,
+    paddingHorizontal: 20,
+    paddingVertical: 16,
     alignItems: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,.7)',
+    elevation: 12,
+    shadowColor: '#000',
+    shadowOpacity: 0.3,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
   },
-  warningIcon: { fontSize: 56, color: '#ff8a00' },
-  warningTitle: {
-    fontSize: 26,
+  warningIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#fff3df',
+    borderWidth: 1,
+    borderColor: '#ffd393',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  warningIcon: {
+    fontSize: 29,
+    lineHeight: 32,
+    fontWeight: '700',
+    color: '#ef8b00',
+  },
+  warningEyebrow: {
+    marginTop: 9,
+    color: '#168fbe',
+    fontSize: 9,
+    lineHeight: 12,
     fontWeight: '900',
-    color: '#c52c30',
-    marginTop: 12,
+    letterSpacing: 1.5,
+  },
+  warningTitle: {
+    fontSize: 18,
+    lineHeight: 23,
+    fontWeight: '900',
+    color: '#15384a',
+    marginTop: 5,
     textAlign: 'center',
   },
   warningBody: {
-    fontSize: 18,
-    lineHeight: 25,
-    color: '#4b4b4b',
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#5c6f79',
     textAlign: 'center',
-    marginTop: 20,
+    marginTop: 7,
+    maxWidth: 290,
   },
   modeBadge: {
-    marginTop: 25,
-    borderRadius: 26,
-    paddingHorizontal: 24,
-    paddingVertical: 14,
-    backgroundColor: '#ff8a00',
+    marginTop: 12,
+    borderRadius: 15,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    backgroundColor: '#168fbe',
   },
-  modeBadgeText: { color: '#fff', fontSize: 17, fontWeight: '800' },
+  modeBadgeText: {
+    color: '#fff',
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '900',
+  },
   landscapePage: { flex: 1, backgroundColor: '#000', overflow: 'hidden' },
   landscapeTopBar: {
     position: 'absolute',
