@@ -17,6 +17,10 @@ export {
   saveStoreData,
   IRLogin,
   IRSessionHost,
+  initializeSDKAuth,
+  getSDKAuthSession,
+  getSDKAccessToken,
+  clearSDKAuth,
 } from './ir-sdk';
 export type {
   AuditStep,
@@ -32,4 +36,6 @@ export type {
   SessionUploadOptions,
   SaveStoreDataOptions,
   StoreDataPayload,
+  SDKAuthConfig,
+  SDKAuthSession,
 } from './ir-sdk';

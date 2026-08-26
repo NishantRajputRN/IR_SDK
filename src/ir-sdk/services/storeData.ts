@@ -1,4 +1,4 @@
-const DEFAULT_STORE_DATA_URL = 'http://localhost:3000/api/store-data';
+import { getSDKAccessToken, getSDKAuthSession } from './auth';
 
 export type StoreDataPayload = {
   MID: string | number;
@@ -32,10 +32,18 @@ export async function saveStoreData(
     throw new Error('JsonData must be an array.');
   }
 
-  const response = await fetch(options.url || DEFAULT_STORE_DATA_URL, {
+  const accessToken = await getSDKAccessToken();
+  const authSession = await getSDKAuthSession();
+  if (!authSession) throw new Error('IR SDK is not initialized.');
+  const requestUrl = options.url || `${authSession.apiBaseUrl}/store-data`;
+  if (!requestUrl.startsWith(`${authSession.apiBaseUrl}/`)) {
+    throw new Error('Store data URL must use the configured IR API base URL.');
+  }
+  const response = await fetch(requestUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify({
       MID: payload.MID,

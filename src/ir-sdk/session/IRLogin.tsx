@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Modal } from 'react-native';
+import { AppState, Modal, StyleSheet, View } from 'react-native';
 import Orientation from 'react-native-orientation-locker';
 import type { AuditResult } from '../context/AuditContext';
 import { AuditSDK } from '../components/AuditSDK';
@@ -15,6 +15,12 @@ import {
   type SaveStoreDataOptions,
   type StoreDataPayload,
 } from '../services/storeData';
+import {
+  clearSDKAuth,
+  getSDKAuthSession,
+  initializeSDKAuth,
+  type SDKAuthConfig,
+} from '../services/auth';
 
 export type IRSessionOptions = SessionUploadOptions;
 
@@ -32,6 +38,10 @@ type Listener = (session?: ActiveSession) => void;
 let nextSessionId = 1;
 let pendingSession: PendingSession | undefined;
 const listeners = new Set<Listener>();
+let authenticationStatus:
+  'uninitialized' | 'authenticating' | 'authenticated' | 'offline' | 'failed' =
+  'uninitialized';
+let authenticationError = '';
 
 function emitSession() {
   const active = pendingSession
@@ -53,16 +63,80 @@ function finishSession(imageUrls: SessionImageUrls) {
 
 /** Imperative entry point for opening the image capture flow. */
 export const IRLogin = {
-  StartIRSession(options: IRSessionOptions): Promise<SessionImageUrls> {
+  async initializeSDK(config: SDKAuthConfig) {
+    authenticationStatus = 'authenticating';
+    authenticationError = '';
+    try {
+      const session = await initializeSDKAuth(config);
+      authenticationStatus = 'authenticated';
+      return session;
+    } catch (error) {
+      authenticationError =
+        error instanceof Error
+          ? error.message
+          : 'IR SDK authentication failed. Please verify the API key.';
+      const isNetworkFailure =
+        /network request failed|failed to fetch|networkerror|timed?\s*out|internet connection/i.test(
+          authenticationError
+        );
+      if (isNetworkFailure) {
+        // Offline capture is allowed only after this SDK has authenticated at
+        // least once. A persisted auth session proves that initial
+        // authentication completed successfully on an earlier online run.
+        const cachedSession = await getSDKAuthSession();
+        const isSameAuthenticatedUser =
+          Boolean(cachedSession?.accessToken) &&
+          cachedSession?.appUserId === String(config.appUserId || '').trim();
+        if (isSameAuthenticatedUser && cachedSession) {
+          authenticationStatus = 'offline';
+          authenticationError = '';
+          return cachedSession;
+        }
+        authenticationStatus = 'failed';
+        throw new Error(authenticationError);
+      }
+      authenticationStatus = 'failed';
+      try {
+        await clearSDKAuth();
+      } catch {
+        // Preserve the original authentication error.
+      }
+      throw new Error(authenticationError);
+    }
+  },
+  getAuthSession: getSDKAuthSession,
+  async clearAuth() {
+    authenticationStatus = 'uninitialized';
+    authenticationError = '';
+    await clearSDKAuth();
+  },
+  async StartIRSession(options: IRSessionOptions): Promise<SessionImageUrls> {
+    if (authenticationStatus === 'authenticating') {
+      throw new Error(
+        'IR SDK authentication is still in progress. Please try again.'
+      );
+    }
+    if (authenticationStatus === 'failed') {
+      throw new Error(
+        authenticationError ||
+          'IR SDK authentication failed. Please verify the API key.'
+      );
+    }
+    if (
+      authenticationStatus !== 'authenticated' &&
+      authenticationStatus !== 'offline'
+    ) {
+      throw new Error(
+        'IR SDK is not initialized. Please initialize it from NoticeBoard first.'
+      );
+    }
     if (pendingSession) {
-      return Promise.reject(new Error('An IR session is already active.'));
+      throw new Error('An IR session is already active.');
     }
     try {
       JSON.parse(options.metadata);
     } catch {
-      return Promise.reject(
-        new Error('IR session metadata must be a valid JSON string.')
-      );
+      throw new Error('IR session metadata must be a valid JSON string.');
     }
 
     return new Promise<string[]>((resolve) => {
@@ -80,7 +154,9 @@ export const IRLogin = {
   ): Promise<SessionImageUrls> {
     const normalizedBatchId = String(batchId || '').trim();
     if (!normalizedBatchId) {
-      return Promise.reject(new Error('A batch ID is required to resume an IR session.'));
+      return Promise.reject(
+        new Error('A batch ID is required to resume an IR session.')
+      );
     }
     return IRLogin.StartIRSession({
       ...options,
@@ -177,21 +253,34 @@ export function IRSessionHost() {
       visible={session !== undefined}
       animationType="slide"
       presentationStyle="fullScreen"
+      statusBarTranslucent
+      navigationBarTranslucent
+      hardwareAccelerated
+      supportedOrientations={['portrait', 'landscape']}
       onRequestClose={() => finishSession([])}
     >
-      {session && (
-        <AuditSDK
-          key={session.id}
-          metadata={{
-            storeName: getShopName(),
-            shelfType: session.options.shelf_type,
-            imageCounter: 1,
-          }}
-          onComplete={completeImage}
-          onFinish={finish}
-          onClose={() => finishSession([])}
-        />
-      )}
+      <View style={styles.fullScreenModal}>
+        {session && (
+          <AuditSDK
+            key={session.id}
+            metadata={{
+              storeName: getShopName(),
+              shelfType: session.options.shelf_type,
+              imageCounter: 1,
+            }}
+            onComplete={completeImage}
+            onFinish={finish}
+            onClose={() => finishSession([])}
+          />
+        )}
+      </View>
     </Modal>
   );
 }
+
+const styles = StyleSheet.create({
+  fullScreenModal: {
+    flex: 1,
+    backgroundColor: '#000',
+  },
+});

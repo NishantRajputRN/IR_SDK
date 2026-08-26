@@ -15,6 +15,13 @@ export {
 } from './services/sessionUpload';
 export { saveStoreData } from './services/storeData';
 export { IRLogin, IRSessionHost } from './session/IRLogin';
+export {
+  clearSDKAuth,
+  getSDKAccessToken,
+  getSDKAuthSession,
+  initializeSDKAuth,
+} from './services/auth';
+export type { SDKAuthConfig, SDKAuthSession } from './services/auth';
 export type {
   AuditStep,
   AuditResult,

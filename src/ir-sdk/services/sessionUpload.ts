@@ -1,11 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { AuditResult } from '../context/AuditContext';
 import { durableFiles } from '../native/DurableFiles';
+import { getSDKAccessToken, getSDKAuthSession } from './auth';
 
-const DEFAULT_START_UPLOAD_URL =
-  'https://shelfassure.parinaam.in/api/uploads/StartUpload';
-const DEFAULT_CONFIRM_UPLOAD_URL =
-  'https://shelfassure.parinaam.in/api/uploads/confirm';
 const SESSION_QUEUE_KEY = '@ir-sdk/session-upload-queue-v1';
 const PRESIGNED_URL_MAX_AGE_MS = 23 * 60 * 60 * 1000;
 
@@ -110,9 +107,15 @@ const sessionResult = (
 };
 
 async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
-  const response = await fetch(DEFAULT_START_UPLOAD_URL, {
+  const authSession = await getSDKAuthSession();
+  if (!authSession) throw new Error('IR SDK is not initialized.');
+  const accessToken = await getSDKAccessToken();
+  const response = await fetch(`${authSession.apiBaseUrl}/uploads/StartUpload`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
     body: JSON.stringify({
       image_count: job.images.length,
       ...(job.options.batch_id ? { batch_id: job.options.batch_id } : {}),
@@ -174,17 +177,23 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
       })
     );
 
-    const confirmResponse = await fetch(DEFAULT_CONFIRM_UPLOAD_URL, {
+    const authSession = await getSDKAuthSession();
+    const accessToken = await getSDKAccessToken();
+    if (!authSession) throw new Error('IR SDK is not initialized.');
+    const confirmResponse = await fetch(`${authSession.apiBaseUrl}/uploads/confirm`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
       body: JSON.stringify({
         batch_id: batch.batch_id,
         metadata: job.options.metadata,
         app_version: job.options.app_version,
         image_count: String(job.images.length),
-        user_id: job.options.user_id,
+        user_id: authSession?.appUserId || job.options.user_id,
         store_id: job.options.store_id,
-        project_id: job.options.project_id,
+        project_id: authSession?.projectId || job.options.project_id,
         app_id: job.options.app_id,
         category_id: job.options.category_id,
         category_name: job.options.category_name,
