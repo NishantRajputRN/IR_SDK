@@ -334,8 +334,8 @@ export async function uploadSessionImages(
 
   let batch: UploadBatch | undefined;
   try {
-    // StartUpload is the only network request that blocks closing the SDK. Its
-    // batch_id must be returned to the host by IRAdapter.startSession().
+    // The SDK creates batch_id before capture. StartUpload only registers that
+    // ID and returns upload targets for it.
     batch = await createBatch(job);
   } catch (error) {
     await recordFailure(job, error);
@@ -351,7 +351,7 @@ export async function uploadSessionImages(
   });
   return sessionResult(
     persistentImages.map(({ imageUri }) => imageUri),
-    batch?.batch_id
+    job.options.batch_id || batch?.batch_id
   );
 }
 

@@ -46,6 +46,24 @@ let authenticationStatus:
   'uninitialized';
 let authenticationError = '';
 
+function createBatchId() {
+  const bytes = new Uint8Array(16);
+  const cryptoApi = globalThis.crypto;
+  if (cryptoApi?.getRandomValues) {
+    cryptoApi.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, '0'));
+  return `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex
+    .slice(6, 8)
+    .join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10).join('')}`;
+}
+
 function emitSession() {
   const active = pendingSession
     ? { id: pendingSession.id, options: pendingSession.options }
@@ -149,10 +167,15 @@ export const IRLogin = {
       throw new Error('IR session metadata must be a valid JSON string.');
     }
 
+    const sessionOptions = {
+      ...options,
+      batch_id: String(options.batch_id || '').trim() || createBatchId(),
+    };
+
     return new Promise<string[]>((resolve) => {
       pendingSession = {
         id: nextSessionId++,
-        options,
+        options: sessionOptions,
         resolve,
       };
       emitSession();
