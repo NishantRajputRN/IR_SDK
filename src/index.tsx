@@ -15,6 +15,9 @@ export {
   getPendingSessionUploads,
   retryPendingSessionUploads,
   saveStoreData,
+  getAllSkus,
+  getCachedSkus,
+  registerSku,
   IRLogin,
   IRSessionHost,
   initializeSDKAuth,
@@ -38,4 +41,8 @@ export type {
   StoreDataPayload,
   SDKAuthConfig,
   SDKAuthSession,
+  RegisterSkuImage,
+  RegisterSkuPayload,
+  SkuApiOptions,
+  SkuCatalogItem,
 } from './ir-sdk';

@@ -15,6 +15,7 @@ export {
   uploadSessionImages,
 } from './services/sessionUpload';
 export { saveStoreData } from './services/storeData';
+export { getAllSkus, getCachedSkus, registerSku } from './services/sku';
 export { IRLogin, IRSessionHost } from './session/IRLogin';
 export {
   clearSDKAuth,
@@ -44,3 +45,9 @@ export type {
   SaveStoreDataOptions,
   StoreDataPayload,
 } from './services/storeData';
+export type {
+  RegisterSkuImage,
+  RegisterSkuPayload,
+  SkuApiOptions,
+  SkuCatalogItem,
+} from './services/sku';

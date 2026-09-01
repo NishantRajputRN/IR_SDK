@@ -1,9 +1,13 @@
 package com.irsdk
 
+import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.Promise
 import java.io.File
 import java.util.UUID
+import java.io.FileOutputStream
 
 class IrSdkModule(reactContext: ReactApplicationContext) :
   NativeIrSdkSpec(reactContext) {
@@ -37,6 +41,194 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
       promise.resolve(isOwnedFile && (!file.exists() || file.delete()))
     } catch (error: Exception) {
       promise.reject("E_DELETE_FILE", error.message, error)
+    }
+  }
+
+  override fun detectShelf(uri: String, promise: Promise) {
+    try {
+      val path = uri.removePrefix("file://")
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(path, bounds)
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        throw IllegalArgumentException("Unable to read image for shelf detection")
+      }
+
+      var sampleSize = 1
+      while (bounds.outWidth / sampleSize > 640 || bounds.outHeight / sampleSize > 640) {
+        sampleSize *= 2
+      }
+      val bitmap = BitmapFactory.decodeFile(
+        path,
+        BitmapFactory.Options().apply { inSampleSize = sampleSize }
+      ) ?: throw IllegalArgumentException("Unable to decode image for shelf detection")
+
+      val width = bitmap.width
+      val height = bitmap.height
+      val pixels = IntArray(width * height)
+      bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+      bitmap.recycle()
+
+      fun luminance(pixel: Int): Int {
+        val red = pixel shr 16 and 0xff
+        val green = pixel shr 8 and 0xff
+        val blue = pixel and 0xff
+        return (red * 30 + green * 59 + blue * 11) / 100
+      }
+
+      val columnEdges = DoubleArray(width)
+      val rowEdges = DoubleArray(height)
+      var edgeTotal = 0.0
+      var edgeSamples = 0
+      for (y in 2 until height - 2 step 2) {
+        for (x in 2 until width - 2 step 2) {
+          val horizontal = kotlin.math.abs(
+            luminance(pixels[y * width + x + 1]) -
+              luminance(pixels[y * width + x - 1])
+          )
+          val vertical = kotlin.math.abs(
+            luminance(pixels[(y + 1) * width + x]) -
+              luminance(pixels[(y - 1) * width + x])
+          )
+          columnEdges[x] += horizontal.toDouble()
+          rowEdges[y] += vertical.toDouble()
+          edgeTotal += horizontal + vertical
+          edgeSamples += 1
+        }
+      }
+
+      fun strongest(values: DoubleArray, startRatio: Double, endRatio: Double): Int {
+        val start = (values.size * startRatio).toInt().coerceIn(0, values.lastIndex)
+        val end = (values.size * endRatio).toInt().coerceIn(start, values.lastIndex)
+        var selected = start
+        for (index in start..end) {
+          if (values[index] > values[selected]) selected = index
+        }
+        return selected
+      }
+
+      val left = strongest(columnEdges, 0.03, 0.45)
+      val right = strongest(columnEdges, 0.55, 0.97)
+      val top = strongest(rowEdges, 0.03, 0.4)
+      val bottom = strongest(rowEdges, 0.6, 0.97)
+      val detectedWidthRatio = (right - left).toDouble() / width
+      val detectedHeightRatio = (bottom - top).toDouble() / height
+      val detectionIsUsable = detectedWidthRatio >= 0.3 &&
+        detectedHeightRatio >= 0.35 &&
+        detectedWidthRatio * detectedHeightRatio >= 0.18
+      val averageEdge = if (edgeSamples > 0) edgeTotal / edgeSamples else 0.0
+      val boundaryEdge = (
+        columnEdges[left] / (height / 2.0).coerceAtLeast(1.0) +
+          columnEdges[right] / (height / 2.0).coerceAtLeast(1.0) +
+          rowEdges[top] / (width / 2.0).coerceAtLeast(1.0) +
+          rowEdges[bottom] / (width / 2.0).coerceAtLeast(1.0)
+        ) / 4.0
+      val confidence = if (averageEdge > 0 && detectionIsUsable) {
+        (boundaryEdge / (averageEdge * 2.5)).coerceIn(0.0, 1.0)
+      } else 0.0
+
+      val safeLeft = if (detectionIsUsable) left else (width * 0.05).toInt()
+      val safeRight = if (detectionIsUsable) right else (width * 0.95).toInt()
+      val safeTop = if (detectionIsUsable) top else (height * 0.05).toInt()
+      val safeBottom = if (detectionIsUsable) bottom else (height * 0.95).toInt()
+
+      fun point(x: Int, y: Int) = Arguments.createMap().apply {
+        putDouble("x", x.toDouble() / width * 100.0)
+        putDouble("y", y.toDouble() / height * 100.0)
+      }
+      val points = Arguments.createArray().apply {
+        pushMap(point(safeLeft, safeTop))
+        pushMap(point(safeRight, safeTop))
+        pushMap(point(safeRight, safeBottom))
+        pushMap(point(safeLeft, safeBottom))
+      }
+      promise.resolve(Arguments.createMap().apply {
+        putArray("points", points)
+        putDouble("confidence", confidence)
+      })
+    } catch (error: Exception) {
+      promise.reject("E_SHELF_DETECTION", error.message, error)
+    }
+  }
+
+  override fun analyzeBlur(uri: String, promise: Promise) {
+    try {
+      val path = uri.removePrefix("file://")
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(path, bounds)
+      var sampleSize = 1
+      while (bounds.outWidth / sampleSize > 800 || bounds.outHeight / sampleSize > 800) {
+        sampleSize *= 2
+      }
+      val bitmap = BitmapFactory.decodeFile(
+        path,
+        BitmapFactory.Options().apply { inSampleSize = sampleSize }
+      ) ?: throw IllegalArgumentException("Unable to decode image for blur analysis")
+      val width = bitmap.width
+      val height = bitmap.height
+      val pixels = IntArray(width * height)
+      bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+      bitmap.recycle()
+      fun gray(pixel: Int): Double {
+        val red = pixel shr 16 and 0xff
+        val green = pixel shr 8 and 0xff
+        val blue = pixel and 0xff
+        return (red * 30 + green * 59 + blue * 11) / 100.0
+      }
+      var count = 0
+      var sum = 0.0
+      var sumSquares = 0.0
+      for (y in 1 until height - 1 step 2) {
+        for (x in 1 until width - 1 step 2) {
+          val center = gray(pixels[y * width + x])
+          val laplacian = gray(pixels[(y - 1) * width + x]) +
+            gray(pixels[(y + 1) * width + x]) +
+            gray(pixels[y * width + x - 1]) +
+            gray(pixels[y * width + x + 1]) - 4.0 * center
+          sum += laplacian
+          sumSquares += laplacian * laplacian
+          count += 1
+        }
+      }
+      val mean = if (count > 0) sum / count else 0.0
+      val variance = if (count > 0) sumSquares / count - mean * mean else 0.0
+      val threshold = 85.0
+      promise.resolve(Arguments.createMap().apply {
+        putDouble("variance", variance)
+        putDouble("threshold", threshold)
+        putBoolean("isBlurry", variance < threshold)
+      })
+    } catch (error: Exception) {
+      promise.reject("E_BLUR_ANALYSIS", error.message, error)
+    }
+  }
+
+  override fun cropImage(
+    uri: String,
+    x: Double,
+    y: Double,
+    width: Double,
+    height: Double,
+    promise: Promise
+  ) {
+    try {
+      val source = BitmapFactory.decodeFile(uri.removePrefix("file://"))
+        ?: throw IllegalArgumentException("Unable to decode image for cropping")
+      val left = (x.coerceIn(0.0, 1.0) * source.width).toInt()
+      val top = (y.coerceIn(0.0, 1.0) * source.height).toInt()
+      val cropWidth = (width.coerceIn(0.01, 1.0) * source.width).toInt()
+        .coerceAtMost(source.width - left)
+      val cropHeight = (height.coerceIn(0.01, 1.0) * source.height).toInt()
+        .coerceAtMost(source.height - top)
+      val cropped = Bitmap.createBitmap(source, left, top, cropWidth, cropHeight)
+      val output = File(reactApplicationContext.cacheDir, "ir-crop-${UUID.randomUUID()}.jpg")
+      FileOutputStream(output).use { stream ->
+        cropped.compress(Bitmap.CompressFormat.JPEG, 92, stream)
+      }
+      if (cropped !== source) cropped.recycle()
+      source.recycle()
+      promise.resolve("file://${output.absolutePath}")
+    } catch (error: Exception) {
+      promise.reject("E_IMAGE_CROP", error.message, error)
     }
   }
 

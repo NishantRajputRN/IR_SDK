@@ -11,11 +11,45 @@ import {
 } from 'react-native';
 import { useAudit } from '../context/AuditContext';
 import { imageProcessing } from '../native/ImageProcessing';
+import type { ShelfPoint } from '../types/audit';
 
-const INITIAL_RECT = { x: 1, y: 1, width: 98, height: 98 };
-const MIN_CROP_SIZE = 15;
-type CropRectPercent = typeof INITIAL_RECT;
-type ResizeCorner = 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight';
+const INITIAL_POINTS: [ShelfPoint, ShelfPoint, ShelfPoint, ShelfPoint] = [
+  { x: 5, y: 5 },
+  { x: 95, y: 5 },
+  { x: 95, y: 95 },
+  { x: 5, y: 95 },
+];
+
+function PolygonEdge({
+  from,
+  to,
+  canvasSize,
+}: {
+  from: ShelfPoint;
+  to: ShelfPoint;
+  canvasSize: { width: number; height: number };
+}) {
+  const x1 = (from.x / 100) * canvasSize.width;
+  const y1 = (from.y / 100) * canvasSize.height;
+  const x2 = (to.x / 100) * canvasSize.width;
+  const y2 = (to.y / 100) * canvasSize.height;
+  const length = Math.hypot(x2 - x1, y2 - y1);
+  const angle = `${Math.atan2(y2 - y1, x2 - x1)}rad`;
+  return (
+    <View
+      pointerEvents="none"
+      style={[
+        styles.polygonEdge,
+        {
+          left: (x1 + x2 - length) / 2,
+          top: (y1 + y2) / 2 - 1.5,
+          width: length,
+          transform: [{ rotate: angle }],
+        },
+      ]}
+    />
+  );
+}
 
 export function CropScreen() {
   const {
@@ -26,7 +60,7 @@ export function CropScreen() {
     saveCurrentImage,
     goToStep,
   } = useAudit();
-  const [rect, setRect] = useState(INITIAL_RECT);
+  const [points, setPoints] = useState(INITIAL_POINTS);
   const [zoom, setZoom] = useState(1);
   const [checking, setChecking] = useState(true);
   const [processing, setProcessing] = useState(false);
@@ -34,14 +68,49 @@ export function CropScreen() {
   const [cropChecked, setCropChecked] = useState(false);
   const [message, setMessage] = useState<string>();
   const [canvasSize, setCanvasSize] = useState({ width: 1, height: 1 });
+  const [imageSize, setImageSize] = useState({ width: 1, height: 1 });
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
-  const rectRef = useRef<CropRectPercent>(INITIAL_RECT);
-  const gestureStartRect = useRef<CropRectPercent>(INITIAL_RECT);
+  const pointsRef = useRef(points);
+  const gestureStartPoint = useRef<ShelfPoint>({ x: 0, y: 0 });
+  const pendingDragFrame = useRef<number | null>(null);
+  const pendingDragPoint = useRef<{
+    index: number;
+    point: ShelfPoint;
+  } | null>(null);
+  const imageFrame = useMemo(() => {
+    const canvasRatio = canvasSize.width / canvasSize.height;
+    const imageRatio = imageSize.width / imageSize.height;
+    if (imageRatio > canvasRatio) {
+      const frameHeight = canvasSize.width / imageRatio;
+      return {
+        left: 0,
+        top: (canvasSize.height - frameHeight) / 2,
+        width: canvasSize.width,
+        height: frameHeight,
+      };
+    }
+    const frameWidth = canvasSize.height * imageRatio;
+    return {
+      left: (canvasSize.width - frameWidth) / 2,
+      top: 0,
+      width: frameWidth,
+      height: canvasSize.height,
+    };
+  }, [canvasSize, imageSize]);
 
   useEffect(() => {
-    rectRef.current = rect;
-  }, [rect]);
+    pointsRef.current = points;
+  }, [points]);
+
+  useEffect(
+    () => () => {
+      if (pendingDragFrame.current !== null) {
+        cancelAnimationFrame(pendingDragFrame.current);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     let active = true;
@@ -49,22 +118,36 @@ export function CropScreen() {
       goToStep('camera');
       return;
     }
+    Image.getSize(
+      uri,
+      (imageWidth, imageHeight) =>
+        setImageSize({ width: imageWidth, height: imageHeight }),
+      () => setImageSize({ width: 1, height: 1 })
+    );
     setChecking(true);
-    setMessage('Checking image sharpness…');
-    imageProcessing
-      .analyzeBlur(uri)
-      .then((result) => {
+    setMessage('Detecting shelf boundaries…');
+    Promise.all([
+      imageProcessing.detectShelf(uri),
+      imageProcessing.analyzeBlur(uri),
+    ])
+      .then(([detection, result]) => {
         if (!active) return;
+        setPoints(detection.points);
         setBlur(result);
         setIsBlurry(result.isBlurry);
         setMessage(
           result.isBlurry
             ? 'Photo may be blurred. Retake for better quality.'
-            : undefined
+            : detection.confidence < 0.2
+              ? 'Shelf auto-detection is uncertain. Adjust the four corners.'
+              : 'Shelf detected. Adjust corners if required.'
         );
       })
       .catch(() => {
-        if (active) setMessage('Sharpness check unavailable');
+        if (active) {
+          setPoints(INITIAL_POINTS);
+          setMessage('Adjust the four corners around the shelf.');
+        }
       })
       .finally(() => {
         if (active) setChecking(false);
@@ -74,121 +157,59 @@ export function CropScreen() {
     };
   }, [goToStep, setBlur, uri]);
 
-  const panResponder = useMemo(
+  const pointResponders = useMemo(
     () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onPanResponderGrant: () => {
-          gestureStartRect.current = rectRef.current;
-        },
-        onPanResponderMove: (_, gesture) => {
-          setCropChecked(false);
-          const start = gestureStartRect.current;
-          const dx = (gesture.dx / canvasSize.width) * 100;
-          const dy = (gesture.dy / canvasSize.height) * 100;
-          setRect({
-            ...start,
-            x: Math.max(0, Math.min(100 - start.width, start.x + dx)),
-            y: Math.max(0, Math.min(100 - start.height, start.y + dy)),
-          });
-        },
-      }),
-    [canvasSize.height, canvasSize.width]
+      [0, 1, 2, 3].map((pointIndex) =>
+        PanResponder.create({
+          onStartShouldSetPanResponder: () => true,
+          onMoveShouldSetPanResponder: () => true,
+          onPanResponderGrant: () => {
+            gestureStartPoint.current = pointsRef.current[pointIndex]!;
+            setCropChecked(false);
+          },
+          onPanResponderMove: (_event, gesture) => {
+            const start = gestureStartPoint.current;
+            const dx = (gesture.dx / imageFrame.width) * 100;
+            const dy = (gesture.dy / imageFrame.height) * 100;
+            pendingDragPoint.current = {
+              index: pointIndex,
+              point: {
+                x: Math.max(0, Math.min(100, start.x + dx)),
+                y: Math.max(0, Math.min(100, start.y + dy)),
+              },
+            };
+            if (pendingDragFrame.current === null) {
+              pendingDragFrame.current = requestAnimationFrame(() => {
+                pendingDragFrame.current = null;
+                const pending = pendingDragPoint.current;
+                if (!pending) return;
+                const updated = [...pointsRef.current] as typeof points;
+                updated[pending.index] = pending.point;
+                pointsRef.current = updated;
+                setPoints(updated);
+              });
+            }
+          },
+          onPanResponderTerminationRequest: () => false,
+        })
+      ),
+    [imageFrame.height, imageFrame.width]
   );
-
-  const resizeResponders = useMemo(() => {
-    const createResizeResponder = (corner: ResizeCorner) =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
-        onPanResponderGrant: () => {
-          gestureStartRect.current = rectRef.current;
-        },
-        onPanResponderMove: (_, gesture) => {
-          setCropChecked(false);
-          const start = gestureStartRect.current;
-          const dx = (gesture.dx / canvasSize.width) * 100;
-          const dy = (gesture.dy / canvasSize.height) * 100;
-          const right = start.x + start.width;
-          const bottom = start.y + start.height;
-
-          if (corner === 'topLeft') {
-            const x = Math.max(
-              0,
-              Math.min(right - MIN_CROP_SIZE, start.x + dx)
-            );
-            const y = Math.max(
-              0,
-              Math.min(bottom - MIN_CROP_SIZE, start.y + dy)
-            );
-            setRect({ x, y, width: right - x, height: bottom - y });
-          } else if (corner === 'topRight') {
-            const newRight = Math.max(
-              start.x + MIN_CROP_SIZE,
-              Math.min(100, right + dx)
-            );
-            const y = Math.max(
-              0,
-              Math.min(bottom - MIN_CROP_SIZE, start.y + dy)
-            );
-            setRect({
-              x: start.x,
-              y,
-              width: newRight - start.x,
-              height: bottom - y,
-            });
-          } else if (corner === 'bottomLeft') {
-            const x = Math.max(
-              0,
-              Math.min(right - MIN_CROP_SIZE, start.x + dx)
-            );
-            const newBottom = Math.max(
-              start.y + MIN_CROP_SIZE,
-              Math.min(100, bottom + dy)
-            );
-            setRect({
-              x,
-              y: start.y,
-              width: right - x,
-              height: newBottom - start.y,
-            });
-          } else {
-            const newRight = Math.max(
-              start.x + MIN_CROP_SIZE,
-              Math.min(100, right + dx)
-            );
-            const newBottom = Math.max(
-              start.y + MIN_CROP_SIZE,
-              Math.min(100, bottom + dy)
-            );
-            setRect({
-              x: start.x,
-              y: start.y,
-              width: newRight - start.x,
-              height: newBottom - start.y,
-            });
-          }
-        },
-      });
-
-    return {
-      topLeft: createResizeResponder('topLeft'),
-      topRight: createResizeResponder('topRight'),
-      bottomLeft: createResizeResponder('bottomLeft'),
-      bottomRight: createResizeResponder('bottomRight'),
-    };
-  }, [canvasSize.height, canvasSize.width]);
 
   const applyCropAndCheck = async () => {
     if (!uri || processing) return;
     try {
       setProcessing(true);
       setMessage('Applying crop and checking sharpness…');
+      const xs = points.map(({ x }) => x);
+      const ys = points.map(({ y }) => y);
+      const left = Math.min(...xs);
+      const top = Math.min(...ys);
       const crop = {
-        x: rect.x / 100,
-        y: rect.y / 100,
-        width: rect.width / 100,
-        height: rect.height / 100,
+        x: left / 100,
+        y: top / 100,
+        width: (Math.max(...xs) - left) / 100,
+        height: (Math.max(...ys) - top) / 100,
       };
       setCrop(crop);
       const processed = await imageProcessing.crop(uri, crop);
@@ -231,53 +252,43 @@ export function CropScreen() {
         style={styles.canvas}
         onLayout={({ nativeEvent }) => setCanvasSize(nativeEvent.layout)}
       >
-        <Image
-          source={uri ? { uri } : undefined}
-          style={[styles.image, { transform: [{ scale: zoom }] }]}
-          resizeMode="contain"
-        />
         <View
-          {...panResponder.panHandlers}
           style={[
-            styles.crop,
-            {
-              left: `${rect.x}%`,
-              top: `${rect.y}%`,
-              width: `${rect.width}%`,
-              height: `${rect.height}%`,
-            },
+            styles.imageFrame,
+            imageFrame,
+            { transform: [{ scale: zoom }] },
           ]}
         >
-          <View style={styles.grid}>
-            <View style={[styles.gridV, styles.gridV1]} />
-            <View style={[styles.gridV, styles.gridV2]} />
-            <View style={[styles.gridH, styles.gridH1]} />
-            <View style={[styles.gridH, styles.gridH2]} />
-          </View>
-          <View
-            {...resizeResponders.topLeft.panHandlers}
-            style={[styles.resizeTouchArea, styles.topLeftHandle]}
-          >
-            <View style={styles.resizeHandle} />
-          </View>
-          <View
-            {...resizeResponders.topRight.panHandlers}
-            style={[styles.resizeTouchArea, styles.topRightHandle]}
-          >
-            <View style={styles.resizeHandle} />
-          </View>
-          <View
-            {...resizeResponders.bottomLeft.panHandlers}
-            style={[styles.resizeTouchArea, styles.bottomLeftHandle]}
-          >
-            <View style={styles.resizeHandle} />
-          </View>
-          <View
-            {...resizeResponders.bottomRight.panHandlers}
-            style={[styles.resizeTouchArea, styles.bottomRightHandle]}
-          >
-            <View style={styles.resizeHandle} />
-          </View>
+          <Image
+            source={uri ? { uri } : undefined}
+            style={styles.image}
+            resizeMode="stretch"
+            resizeMethod="scale"
+            fadeDuration={0}
+          />
+          {[0, 1, 2, 3].map((index) => (
+            <PolygonEdge
+              key={`edge-${index}`}
+              from={points[index]!}
+              to={points[(index + 1) % 4]!}
+              canvasSize={imageFrame}
+            />
+          ))}
+          {points.map((point, index) => (
+            <View
+              key={`corner-${index}`}
+              {...pointResponders[index]!.panHandlers}
+              style={[
+                styles.polygonTouchArea,
+                {
+                  left: `${point.x}%`,
+                  top: `${point.y}%`,
+                },
+              ]}
+            >
+              <View style={styles.polygonHandle} />
+            </View>
+          ))}
         </View>
       </View>
 
@@ -318,7 +329,7 @@ export function CropScreen() {
         <Pressable
           disabled={processing}
           onPress={() => {
-            setRect(INITIAL_RECT);
+            setPoints(INITIAL_POINTS);
             setZoom(1);
             setCropChecked(false);
           }}
@@ -428,7 +439,36 @@ const styles = StyleSheet.create({
   title: { color: '#fff', fontSize: 21, fontWeight: '600' },
   close: { color: '#fff', fontSize: 48, fontWeight: '200' },
   canvas: { flex: 1, overflow: 'hidden', backgroundColor: '#111' },
+  imageFrame: { position: 'absolute', overflow: 'visible' },
   image: { height: '100%', width: '100%' },
+  polygonEdge: {
+    position: 'absolute',
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: '#168fef',
+    shadowColor: '#000',
+    shadowOpacity: 0.5,
+    shadowRadius: 2,
+    elevation: 5,
+  },
+  polygonTouchArea: {
+    position: 'absolute',
+    width: 52,
+    height: 52,
+    marginLeft: -26,
+    marginTop: -26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 8,
+  },
+  polygonHandle: {
+    width: 25,
+    height: 25,
+    borderRadius: 13,
+    backgroundColor: 'rgba(255,255,255,.72)',
+    borderWidth: 4,
+    borderColor: '#168fef',
+  },
   crop: { position: 'absolute', borderWidth: 2, borderColor: '#fff' },
   resizeTouchArea: {
     position: 'absolute',

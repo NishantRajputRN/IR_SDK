@@ -4,6 +4,22 @@ export interface Spec extends TurboModule {
   multiply(a: number, b: number): number;
   persistFile(uri: string): Promise<string>;
   deleteFile(uri: string): Promise<boolean>;
+  cropImage(
+    uri: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ): Promise<string>;
+  analyzeBlur(uri: string): Promise<{
+    variance: number;
+    threshold: number;
+    isBlurry: boolean;
+  }>;
+  detectShelf(uri: string): Promise<{
+    points: ReadonlyArray<{ x: number; y: number }>;
+    confidence: number;
+  }>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('IrSdk');

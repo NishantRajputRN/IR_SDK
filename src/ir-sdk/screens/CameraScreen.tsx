@@ -53,7 +53,9 @@ export function CameraScreen() {
   const { hasPermission, requestPermission } = useCameraPermission();
   const devices = useCameraDevices();
   const camera = useRef<Camera>(null);
+  const cameraInitializedAt = useRef(0);
   const [flash, setFlash] = useState<'off' | 'on'>('off');
+  const [cameraReady, setCameraReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string>();
@@ -146,6 +148,23 @@ export function CameraScreen() {
     }
     try {
       setBusy(true);
+      // onInitialized means the native camera is available, but AE/AF can still
+      // be settling. Capturing immediately produces a visibly soft first frame
+      // on several Android camera implementations.
+      const warmupRemaining = Math.max(
+        0,
+        900 - (Date.now() - cameraInitializedAt.current)
+      );
+      if (warmupRemaining > 0) {
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, warmupRemaining)
+        );
+      }
+      if (device?.supportsFocus) {
+        await camera.current.focus({ x: width / 2, y: height / 2 });
+        // Allow lens movement and exposure adjustment to settle before firing.
+        await new Promise<void>((resolve) => setTimeout(resolve, 650));
+      }
       const imageUri = await captureShelfPhoto(
         camera.current,
         canUseFlash && device?.hasFlash ? flash : 'off'
@@ -211,6 +230,10 @@ export function CameraScreen() {
         format={format}
         isActive
         photo
+        onInitialized={() => {
+          cameraInitializedAt.current = Date.now();
+          setCameraReady(true);
+        }}
         torch={canUseFlash && device.hasTorch && flash === 'on' ? 'on' : 'off'}
         photoQualityBalance="quality"
         resizeMode="cover"
@@ -269,12 +292,13 @@ export function CameraScreen() {
             </Text>
           </Pressable>
           <Pressable
-            disabled={!device || busy || wrongOrientation}
+            disabled={!device || !cameraReady || busy || wrongOrientation}
             accessibilityLabel="Capture photo"
             onPress={capture}
             style={[
               styles.landscapeShutterRing,
-              (!device || busy || wrongOrientation) && styles.disabled,
+              (!device || !cameraReady || busy || wrongOrientation) &&
+                styles.disabled,
             ]}
           >
             <View style={styles.landscapeShutter}>
@@ -412,12 +436,13 @@ export function CameraScreen() {
         )}
         <View style={styles.captureColumn}>
           <Pressable
-            disabled={!device || busy || wrongOrientation}
+            disabled={!device || !cameraReady || busy || wrongOrientation}
             accessibilityLabel="Capture photo"
             onPress={capture}
             style={[
               styles.shutterRing,
-              (!device || busy || wrongOrientation) && styles.disabled,
+              (!device || !cameraReady || busy || wrongOrientation) &&
+                styles.disabled,
             ]}
           >
             <View style={styles.shutter}>

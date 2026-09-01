@@ -38,6 +38,8 @@ export type SessionUploadOptions = {
   category_id: string;
   category_name: string;
   shelf_type: string;
+  /** Return durable local image URIs without starting the session upload API. */
+  skip_session_upload?: boolean;
   /** Existing server batch to append images to when resuming capture. */
   batch_id?: string;
   /** Orientation restored from the original capture session. */

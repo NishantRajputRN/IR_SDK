@@ -23,6 +23,13 @@ import {
   initializeSDKAuth,
   type SDKAuthConfig,
 } from '../services/auth';
+import {
+  getAllSkus,
+  getCachedSkus,
+  registerSku,
+  type RegisterSkuPayload,
+  type SkuApiOptions,
+} from '../services/sku';
 
 export type IRSessionOptions = SessionUploadOptions;
 
@@ -208,6 +215,15 @@ export const IRLogin = {
   ): Promise<unknown> {
     return saveStoreData(payload, options);
   },
+  getAllSkus(options?: SkuApiOptions) {
+    return getAllSkus(options);
+  },
+  getCachedSkus() {
+    return getCachedSkus();
+  },
+  registerSku(payload: RegisterSkuPayload, options?: SkuApiOptions) {
+    return registerSku(payload, options);
+  },
 };
 
 /**
@@ -262,6 +278,18 @@ export function IRSessionHost() {
 
   const finish = async () => {
     if (!session) {
+      return;
+    }
+    if (session.options.skip_session_upload) {
+      const localImageUrls = capturedImages.current.map(
+        (image) => image.imageUri
+      ) as SessionImageUrls;
+      const batchId = String(session.options.batch_id || '').trim();
+      if (batchId) {
+        localImageUrls.batchId = batchId;
+        localImageUrls.batch_id = batchId;
+      }
+      finishSession(localImageUrls);
       return;
     }
     const uploadedImageUrls = await uploadSessionImages(
