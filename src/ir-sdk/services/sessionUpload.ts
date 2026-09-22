@@ -40,6 +40,12 @@ export type SessionUploadOptions = {
   shelf_type: string;
   /** Return durable local image URIs without starting the session upload API. */
   skip_session_upload?: boolean;
+  /** Enables multi-image panorama guidance/stitching for the host application. Defaults to true. */
+  enable_panorama_stitching?: boolean;
+  /** Shows the previous image edge over the live camera for guided overlap. */
+  show_overlap_guide?: boolean;
+  /** Percentage of the preview reserved for the previous-image guide. */
+  overlap_guide_percent?: number;
   /** Existing server batch to append images to when resuming capture. */
   batch_id?: string;
   /** Orientation restored from the original capture session. */

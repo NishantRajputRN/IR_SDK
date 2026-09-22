@@ -20,6 +20,18 @@ export interface Spec extends TurboModule {
     points: ReadonlyArray<{ x: number; y: number }>;
     confidence: number;
   }>;
+  stitchImages(
+    uris: ReadonlyArray<string>,
+    minOverlapPercent: number
+  ): Promise<{
+    combinedImagePath: string;
+    overlapResults: ReadonlyArray<{
+      first: number;
+      second: number;
+      overlapPercent: number;
+      confidence: number;
+    }>;
+  }>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('IrSdk');

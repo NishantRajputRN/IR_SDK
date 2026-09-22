@@ -11,6 +11,20 @@ type ImageProcessingModule = {
   analyzeBlur(uri: string): Promise<BlurResult>;
   crop(uri: string, rect: CropRect): Promise<string>;
   detectShelf(uri: string): Promise<ShelfDetection>;
+  stitchImages(
+    uris: string[],
+    minOverlapPercent?: number
+  ): Promise<StitchResult>;
+};
+
+export type StitchResult = {
+  combinedImagePath: string;
+  overlapResults: Array<{
+    first: number;
+    second: number;
+    overlapPercent: number;
+    confidence: number;
+  }>;
 };
 const nativeModule = NativeModules.ImageProcessing as
   ImageProcessingModule | undefined;
@@ -25,6 +39,10 @@ type PartialIrSdkModule = {
     height: number
   ) => Promise<string>;
   detectShelf?: (uri: string) => Promise<ShelfDetection>;
+  stitchImages?: (
+    uris: string[],
+    minOverlapPercent: number
+  ) => Promise<StitchResult>;
 };
 
 // A Metro refresh can load a newer JS SDK against an older installed native
@@ -72,10 +90,22 @@ const fallback: ImageProcessingModule = {
       confidence: 0,
     };
   },
+  stitchImages: async (uris, minOverlapPercent = 25) => {
+    if (uris.length === 1) {
+      return { combinedImagePath: uris[0] || '', overlapResults: [] };
+    }
+    if (typeof irSdk.stitchImages !== 'function') {
+      throw new Error(
+        'Native image stitching is unavailable. Rebuild the application with the updated IR SDK.'
+      );
+    }
+    return irSdk.stitchImages(uris, minOverlapPercent);
+  },
 };
 /** Platform bridge. Individual fallbacks keep partially linked native builds safe. */
 export const imageProcessing: ImageProcessingModule = {
   analyzeBlur: nativeModule?.analyzeBlur ?? fallback.analyzeBlur,
   crop: nativeModule?.crop ?? fallback.crop,
   detectShelf: nativeModule?.detectShelf ?? fallback.detectShelf,
+  stitchImages: nativeModule?.stitchImages ?? fallback.stitchImages,
 };

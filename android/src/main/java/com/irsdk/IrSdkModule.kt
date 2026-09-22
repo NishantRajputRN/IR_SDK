@@ -2,6 +2,9 @@ package com.irsdk
 
 import android.graphics.BitmapFactory
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.Promise
@@ -229,6 +232,196 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
       promise.resolve("file://${output.absolutePath}")
     } catch (error: Exception) {
       promise.reject("E_IMAGE_CROP", error.message, error)
+    }
+  }
+
+  private data class OverlapMatch(
+    val pixels: Int,
+    val verticalOffset: Int,
+    val percent: Double,
+    val confidence: Double
+  )
+
+  private fun scaledForStitch(source: Bitmap, targetHeight: Int): Bitmap {
+    if (source.height == targetHeight) return source
+    val targetWidth = (source.width.toDouble() * targetHeight / source.height)
+      .toInt().coerceAtLeast(1)
+    return Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
+  }
+
+  private fun detectHorizontalOverlap(
+    left: Bitmap,
+    right: Bitmap,
+    minimumPercent: Double
+  ): OverlapMatch {
+    val minimumWidth = minOf(left.width, right.width)
+    val minimumOverlap = (minimumWidth * minimumPercent / 100.0)
+      .toInt().coerceAtLeast(1)
+    val maximumOverlap = (minimumWidth * 0.75).toInt()
+      .coerceAtLeast(minimumOverlap)
+    val overlapStep = (minimumWidth / 55).coerceAtLeast(2)
+    val sampleStep = (left.height / 90).coerceAtLeast(3)
+    val maximumVerticalOffset = (left.height * 0.12).toInt()
+    val verticalStep = (left.height / 100).coerceAtLeast(2)
+    var bestOverlap = minimumOverlap
+    var bestVerticalOffset = 0
+    var bestDifference = Double.MAX_VALUE
+
+    var overlap = minimumOverlap
+    while (overlap <= maximumOverlap) {
+      var verticalOffset = -maximumVerticalOffset
+      while (verticalOffset <= maximumVerticalOffset) {
+        var difference = 0.0
+        var samples = 0
+        var y = sampleStep
+        while (y < left.height - sampleStep) {
+          val rightY = y - verticalOffset
+          if (rightY >= sampleStep && rightY < right.height - sampleStep) {
+            var offset = 0
+            while (offset < overlap) {
+              val leftColor = left.getPixel(left.width - overlap + offset, y)
+              val rightColor = right.getPixel(offset, rightY)
+              difference += kotlin.math.abs((leftColor shr 16 and 0xff) - (rightColor shr 16 and 0xff))
+              difference += kotlin.math.abs((leftColor shr 8 and 0xff) - (rightColor shr 8 and 0xff))
+              difference += kotlin.math.abs((leftColor and 0xff) - (rightColor and 0xff))
+              samples += 3
+              offset += sampleStep
+            }
+          }
+          y += sampleStep
+        }
+        val averageDifference = if (samples > 0) difference / samples else Double.MAX_VALUE
+        // A small penalty prevents large vertical jumps winning on weak/repetitive areas.
+        val adjustedDifference = averageDifference +
+          kotlin.math.abs(verticalOffset).toDouble() / left.height * 8.0
+        if (adjustedDifference < bestDifference) {
+          bestDifference = adjustedDifference
+          bestOverlap = overlap
+          bestVerticalOffset = verticalOffset
+        }
+        verticalOffset += verticalStep
+      }
+      overlap += overlapStep
+    }
+
+    val confidence = (1.0 - bestDifference / 128.0).coerceIn(0.0, 1.0)
+    if (confidence < 0.35) {
+      throw IllegalArgumentException(
+        "Images do not have enough reliable overlap. Keep at least ${minimumPercent.toInt()}% of the previous image visible."
+      )
+    }
+    return OverlapMatch(
+      bestOverlap,
+      bestVerticalOffset,
+      bestOverlap.toDouble() / minimumWidth * 100.0,
+      confidence
+    )
+  }
+
+  override fun stitchImages(
+    uris: com.facebook.react.bridge.ReadableArray,
+    minOverlapPercent: Double,
+    promise: Promise
+  ) {
+    try {
+      if (uris.size() == 0) throw IllegalArgumentException("At least one image is required")
+      val originals = (0 until uris.size()).map { index ->
+        val uri = uris.getString(index)
+          ?: throw IllegalArgumentException("Image ${index + 1} has no URI")
+        BitmapFactory.decodeFile(uri.removePrefix("file://"))
+          ?: throw IllegalArgumentException("Unable to decode image ${index + 1}")
+      }
+      val targetHeight = originals.minOf { it.height }.coerceAtMost(1600)
+      val images = originals.map { scaledForStitch(it, targetHeight) }
+      val matches = images.zipWithNext().map { (left, right) ->
+        detectHorizontalOverlap(left, right, minOverlapPercent.coerceIn(10.0, 70.0))
+      }
+      val xPositions = mutableListOf(0)
+      val yPositions = mutableListOf(0)
+      for (index in 1 until images.size) {
+        xPositions += xPositions.last() + images[index - 1].width - matches[index - 1].pixels
+        yPositions += yPositions.last() + matches[index - 1].verticalOffset
+      }
+      // Crop to the vertical area shared by every frame. Using the union leaves
+      // black wedges after vertical alignment and makes the panorama look cut.
+      val commonTop = yPositions.maxOrNull() ?: 0
+      val commonBottom = images.indices.minOf { yPositions[it] + images[it].height }
+      val outputWidth = images.indices.maxOf { xPositions[it] + images[it].width }
+      val outputHeight = commonBottom - commonTop
+      if (outputHeight < targetHeight * 0.7) {
+        throw IllegalArgumentException(
+          "Images have too much vertical movement. Keep the camera level and recapture."
+        )
+      }
+      val output = Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
+      val canvas = Canvas(output)
+      canvas.drawColor(android.graphics.Color.BLACK)
+      canvas.drawBitmap(images.first(), 0f, (-commonTop).toFloat(), null)
+      for (index in 1 until images.size) {
+        val image = images[index]
+        val overlapMatch = matches[index - 1]
+        val x = xPositions[index]
+        val y = yPositions[index] - commonTop
+        val overlapWidth = overlapMatch.pixels
+        // Keep one source on either side of the join. Only feather a narrow band;
+        // blending the complete overlap creates visible double objects (ghosting).
+        val seamX = overlapWidth / 2
+        // Feather enough pixels to hide exposure/seam changes, while keeping the
+        // band much smaller than the overlap so moving/nearby objects do not ghost.
+        val featherWidth = (overlapWidth / 4).coerceIn(24, 96)
+        val featherStart = (seamX - featherWidth / 2).coerceAtLeast(0)
+        var strip = featherStart
+        while (strip < seamX + featherWidth / 2 && strip < overlapWidth) {
+          val width = minOf(2, overlapWidth - strip)
+          val alpha = (((strip - featherStart + width).toDouble() / featherWidth) * 255)
+            .toInt().coerceIn(0, 255)
+          val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.alpha = alpha }
+          canvas.drawBitmap(
+            image,
+            Rect(strip, 0, strip + width, image.height),
+            Rect(x + strip, y, x + strip + width, y + image.height),
+            paint
+          )
+          strip += width
+        }
+        val remainderStart = (seamX + featherWidth / 2).coerceAtMost(image.width)
+        if (remainderStart < image.width) {
+            canvas.drawBitmap(
+              image,
+              Rect(remainderStart, 0, image.width, image.height),
+              Rect(x + remainderStart, y, x + image.width, y + image.height),
+              null
+            )
+        }
+      }
+
+      val outputFile = File(
+        reactApplicationContext.cacheDir,
+        "ir-stitched-${UUID.randomUUID()}.jpg"
+      )
+      FileOutputStream(outputFile).use { stream ->
+        output.compress(Bitmap.CompressFormat.JPEG, 92, stream)
+      }
+      output.recycle()
+      images.forEach { image -> if (!image.isRecycled) image.recycle() }
+      originals.forEach { image -> if (!image.isRecycled) image.recycle() }
+
+      val overlapResults = Arguments.createArray()
+      matches.forEachIndexed { index, match ->
+        overlapResults.pushMap(Arguments.createMap().apply {
+          putInt("first", index)
+          putInt("second", index + 1)
+          putDouble("overlapPercent", match.percent)
+          putInt("verticalOffset", match.verticalOffset)
+          putDouble("confidence", match.confidence)
+        })
+      }
+      promise.resolve(Arguments.createMap().apply {
+        putString("combinedImagePath", "file://${outputFile.absolutePath}")
+        putArray("overlapResults", overlapResults)
+      })
+    } catch (error: Exception) {
+      promise.reject("E_IMAGE_STITCH", error.message, error)
     }
   }
 

@@ -49,6 +49,8 @@ export function CameraScreen() {
     onClose,
     onFinish,
     capturedImages,
+    showOverlapGuide,
+    overlapGuidePercent,
   } = useAudit();
   const { hasPermission, requestPermission } = useCameraPermission();
   const devices = useCameraDevices();
@@ -78,6 +80,27 @@ export function CameraScreen() {
   const wrongOrientation =
     orientationSelected &&
     (orientation === 'landscape' ? deviceIsPortrait : deviceIsLandscape);
+  const previousImageUri = capturedImages[capturedImages.length - 1]?.imageUri;
+
+  const overlapGuide =
+    showOverlapGuide && previousImageUri ? (
+      <View
+        pointerEvents="none"
+        style={[styles.overlapGuide, { width: `${overlapGuidePercent}%` }]}
+      >
+        <Image
+          source={{ uri: previousImageUri }}
+          resizeMode="cover"
+          style={[styles.overlapGuideImage, { width }]}
+        />
+        <View style={styles.overlapGuideBoundary} />
+        <View style={styles.overlapGuideLabel}>
+          <Text style={styles.overlapGuideLabelText}>
+            ALIGN PREVIOUS {Math.round(overlapGuidePercent)}%
+          </Text>
+        </View>
+      </View>
+    ) : null;
 
   const device = devices.find((item) => item.position === 'back') ?? devices[0];
   const format = useCameraFormat(device, [{ photoResolution: 'max' }]);
@@ -153,7 +176,7 @@ export function CameraScreen() {
       // on several Android camera implementations.
       const warmupRemaining = Math.max(
         0,
-        900 - (Date.now() - cameraInitializedAt.current)
+        350 - (Date.now() - cameraInitializedAt.current)
       );
       if (warmupRemaining > 0) {
         await new Promise<void>((resolve) =>
@@ -162,8 +185,9 @@ export function CameraScreen() {
       }
       if (device?.supportsFocus) {
         await camera.current.focus({ x: width / 2, y: height / 2 });
-        // Allow lens movement and exposure adjustment to settle before firing.
-        await new Promise<void>((resolve) => setTimeout(resolve, 650));
+        // A short settle keeps the shot sharp without adding a noticeable
+        // delay after the shutter is pressed.
+        await new Promise<void>((resolve) => setTimeout(resolve, 300));
       }
       const imageUri = await captureShelfPhoto(
         camera.current,
@@ -255,6 +279,7 @@ export function CameraScreen() {
     return (
       <View style={styles.landscapePage}>
         {cameraPreview}
+        {overlapGuide}
         <CameraOverlay alignment={alignment} orientation={captureOrientation} />
 
         <View style={styles.landscapeTopBar}>
@@ -410,6 +435,7 @@ export function CameraScreen() {
       )}
       <View style={styles.preview}>
         {cameraPreview}
+        {overlapGuide}
         <CameraOverlay alignment={alignment} orientation={captureOrientation} />
       </View>
       <View style={styles.controls}>
@@ -536,6 +562,47 @@ const styles = StyleSheet.create({
   metaText: { color: '#fff', fontSize: 14, fontWeight: '700' },
   metaSubtext: { color: '#d8d8d8', fontSize: 11, marginTop: 2 },
   preview: { flex: 1, overflow: 'hidden', minHeight: 360 },
+  overlapGuide: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    overflow: 'hidden',
+    zIndex: 2,
+    backgroundColor: 'rgba(0, 0, 0, 0.08)',
+  },
+  overlapGuideImage: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: 0,
+    height: '100%',
+    opacity: 0.3,
+  },
+  overlapGuideBoundary: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    width: 2,
+    backgroundColor: 'rgba(255, 213, 0, 0.95)',
+  },
+  overlapGuideLabel: {
+    position: 'absolute',
+    top: 18,
+    left: 8,
+    right: 8,
+    borderRadius: 7,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    backgroundColor: 'rgba(0, 0, 0, 0.58)',
+  },
+  overlapGuideLabelText: {
+    color: '#FFE45C',
+    fontSize: 10,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
   permission: {
     flex: 1,
     alignItems: 'center',

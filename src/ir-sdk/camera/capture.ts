@@ -8,7 +8,6 @@ export async function captureShelfPhoto(
   const photo = await camera.takePhoto({
     flash,
     enableShutterSound: true,
-    enableAutoDistortionCorrection: true,
   });
   return `file://${photo.path}`;
 }

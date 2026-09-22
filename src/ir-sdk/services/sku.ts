@@ -133,6 +133,8 @@ export async function getAllSkus(
     const responseBody = (await parseResponse(response, 'Loading SKUs')) as {
       data?: SkuCatalogItem[];
     };
+
+    console.log('getAllSkus responseBody:', `${normalizeBaseUrl(options.apiBaseUrl)}/getAllSkus`, responseBody, authHeaders(authorizationToken));
     if (!Array.isArray(responseBody.data)) {
       throw new Error('getAllSkus returned an invalid SKU list.');
     }

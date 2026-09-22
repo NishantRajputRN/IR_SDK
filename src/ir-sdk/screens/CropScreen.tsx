@@ -4,6 +4,7 @@ import {
   Image,
   PanResponder,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -59,6 +60,8 @@ export function CropScreen() {
     setBlur,
     saveCurrentImage,
     goToStep,
+    capturedImages,
+    showOverlapGuide,
   } = useAudit();
   const [points, setPoints] = useState(INITIAL_POINTS);
   const [zoom, setZoom] = useState(1);
@@ -69,8 +72,20 @@ export function CropScreen() {
   const [message, setMessage] = useState<string>();
   const [canvasSize, setCanvasSize] = useState({ width: 1, height: 1 });
   const [imageSize, setImageSize] = useState({ width: 1, height: 1 });
+  const [previousImageSize, setPreviousImageSize] = useState({
+    width: 1,
+    height: 1,
+  });
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
+  const previousImageUri = capturedImages[capturedImages.length - 1]?.imageUri;
+  const panoramaPreviewHeight = isLandscape ? 92 : 118;
+  const previousPreviewWidth =
+    (previousImageSize.width / previousImageSize.height) *
+    panoramaPreviewHeight;
+  const currentFullPreviewWidth =
+    (imageSize.width / imageSize.height) * panoramaPreviewHeight;
+  const currentVisiblePreviewWidth = currentFullPreviewWidth * 0.8;
   const pointsRef = useRef(points);
   const gestureStartPoint = useRef<ShelfPoint>({ x: 0, y: 0 });
   const pendingDragFrame = useRef<number | null>(null);
@@ -157,6 +172,16 @@ export function CropScreen() {
     };
   }, [goToStep, setBlur, uri]);
 
+  useEffect(() => {
+    if (!previousImageUri) return;
+    Image.getSize(
+      previousImageUri,
+      (imageWidth, imageHeight) =>
+        setPreviousImageSize({ width: imageWidth, height: imageHeight }),
+      () => setPreviousImageSize({ width: 1, height: 1 })
+    );
+  }, [previousImageUri]);
+
   const pointResponders = useMemo(
     () =>
       [0, 1, 2, 3].map((pointIndex) =>
@@ -233,23 +258,68 @@ export function CropScreen() {
 
   return (
     <View style={[styles.page, isLandscape && styles.landscapePage]}>
-      <View style={[styles.header, isLandscape && styles.landscapeHeader]}>
-        <View style={styles.headerSpacer} />
-        <Text style={[styles.title, isLandscape && styles.landscapeTitle]}>
-          Crop &amp; Review
-        </Text>
-        <Pressable
-          accessibilityLabel="Retake image"
-          onPress={() => goToStep('camera')}
-        >
-          <Text style={[styles.close, isLandscape && styles.landscapeClose]}>
-            ×
+      {!isLandscape && (
+        <View style={styles.header}>
+          <View style={styles.headerSpacer} />
+          <Text style={styles.title}>Crop &amp; Review</Text>
+          <Pressable
+            accessibilityLabel="Retake image"
+            onPress={() => goToStep('camera')}
+          >
+            <Text style={styles.close}>×</Text>
+          </Pressable>
+        </View>
+      )}
+
+      {showOverlapGuide && previousImageUri && uri && (
+        <View style={styles.panoramaPreviewSection}>
+          <Text style={styles.panoramaPreviewTitle}>
+            ALIGNMENT PREVIEW · CURRENT IMAGE LEFT 20% CROPPED
           </Text>
-        </Pressable>
-      </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator
+            contentContainerStyle={styles.panoramaPreviewContent}
+          >
+            <Image
+              source={{ uri: previousImageUri }}
+              resizeMode="stretch"
+              fadeDuration={0}
+              style={{
+                width: previousPreviewWidth,
+                height: panoramaPreviewHeight,
+              }}
+            />
+            <View
+              style={[
+                styles.currentPanoramaClip,
+                {
+                  width: currentVisiblePreviewWidth,
+                  height: panoramaPreviewHeight,
+                },
+              ]}
+            >
+              <Image
+                source={{ uri }}
+                resizeMode="stretch"
+                fadeDuration={0}
+                style={[
+                  styles.currentPanoramaImage,
+                  {
+                    left: -currentFullPreviewWidth * 0.2,
+                    width: currentFullPreviewWidth,
+                    height: panoramaPreviewHeight,
+                  },
+                ]}
+              />
+              <View style={styles.panoramaJoinLine} />
+            </View>
+          </ScrollView>
+        </View>
+      )}
 
       <View
-        style={styles.canvas}
+        style={[styles.canvas, isLandscape && styles.landscapeCanvas]}
         onLayout={({ nativeEvent }) => setCanvasSize(nativeEvent.layout)}
       >
         <View
@@ -286,7 +356,12 @@ export function CropScreen() {
                 },
               ]}
             >
-              <View style={styles.polygonHandle} />
+              <View
+                style={[
+                  styles.polygonHandle,
+                  isLandscape && styles.landscapePolygonHandle,
+                ]}
+              />
             </View>
           ))}
         </View>
@@ -294,6 +369,7 @@ export function CropScreen() {
 
       {(message || checking || processing) && (
         <View
+          pointerEvents="none"
           style={[
             styles.blurStatus,
             isLandscape && styles.landscapeBlurStatus,
@@ -438,7 +514,7 @@ const styles = StyleSheet.create({
   headerSpacer: { width: 42 },
   title: { color: '#fff', fontSize: 21, fontWeight: '600' },
   close: { color: '#fff', fontSize: 48, fontWeight: '200' },
-  canvas: { flex: 1, overflow: 'hidden', backgroundColor: '#111' },
+  canvas: { flex: 1, overflow: 'hidden', backgroundColor: '#080808' },
   imageFrame: { position: 'absolute', overflow: 'visible' },
   image: { height: '100%', width: '100%' },
   polygonEdge: {
@@ -470,6 +546,39 @@ const styles = StyleSheet.create({
     borderColor: '#168fef',
   },
   crop: { position: 'absolute', borderWidth: 2, borderColor: '#fff' },
+  panoramaPreviewSection: {
+    paddingHorizontal: 10,
+    paddingBottom: 8,
+    backgroundColor: '#111',
+  },
+  panoramaPreviewTitle: {
+    marginBottom: 5,
+    color: '#FFE45C',
+    fontSize: 10,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  panoramaPreviewContent: {
+    overflow: 'hidden',
+    borderRadius: 8,
+    backgroundColor: '#000',
+  },
+  currentPanoramaClip: {
+    overflow: 'hidden',
+    backgroundColor: '#000',
+  },
+  currentPanoramaImage: {
+    position: 'absolute',
+    top: 0,
+  },
+  panoramaJoinLine: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    width: 2,
+    backgroundColor: '#FFD500',
+  },
   resizeTouchArea: {
     position: 'absolute',
     width: 44,
@@ -516,7 +625,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 16,
   },
-  checkingStatus: { backgroundColor: '#282828' },
+  checkingStatus: { backgroundColor: 'rgba(40,40,40,0.58)' },
   blurWarning: { backgroundColor: '#b72032' },
   statusIcon: { color: '#fff', fontSize: 20, fontWeight: '800' },
   statusText: { color: '#fff', fontSize: 14, fontWeight: '600', flexShrink: 1 },
@@ -554,14 +663,59 @@ const styles = StyleSheet.create({
   actionIcon: { color: '#fff', fontSize: 27 },
   actionText: { color: '#fff', fontSize: 14, fontWeight: '600' },
   landscapePage: { paddingTop: 0 },
-  landscapeHeader: { height: 58, paddingHorizontal: 20 },
-  landscapeTitle: { fontSize: 18 },
-  landscapeClose: { fontSize: 38, lineHeight: 40 },
-  landscapeBlurStatus: { minHeight: 34, paddingVertical: 4 },
-  landscapeZoomRow: { height: 46, gap: 14 },
-  landscapeZoomButton: { width: 32, height: 32, borderRadius: 16 },
-  landscapeActions: { height: 62 },
-  landscapeAction: { minWidth: 72, gap: 0 },
-  landscapeActionIcon: { fontSize: 22, lineHeight: 24 },
-  landscapeActionText: { fontSize: 12 },
+  landscapeCanvas: { marginRight: 92 },
+  landscapeBlurStatus: {
+    position: 'absolute',
+    left: 0,
+    right: 92,
+    bottom: 0,
+    minHeight: 32,
+    paddingVertical: 4,
+    backgroundColor: 'rgba(34,34,34,.9)',
+    zIndex: 20,
+  },
+  landscapeZoomRow: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    width: 92,
+    height: 116,
+    flexDirection: 'column-reverse',
+    gap: 4,
+    backgroundColor: 'rgba(0,0,0,.92)',
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    borderLeftColor: '#333',
+    zIndex: 21,
+  },
+  landscapeZoomButton: { width: 34, height: 34, borderRadius: 17 },
+  landscapeActions: {
+    position: 'absolute',
+    top: 116,
+    right: 0,
+    bottom: 0,
+    width: 92,
+    height: 'auto',
+    flexDirection: 'column',
+    justifyContent: 'space-evenly',
+    borderTopWidth: 0,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    borderLeftColor: '#333',
+    backgroundColor: 'rgba(0,0,0,.9)',
+    zIndex: 20,
+  },
+  landscapeAction: {
+    width: 92,
+    minWidth: 0,
+    minHeight: 58,
+    justifyContent: 'center',
+    gap: 2,
+  },
+  landscapeActionIcon: { fontSize: 24, lineHeight: 27 },
+  landscapeActionText: { fontSize: 12, textAlign: 'center' },
+  landscapePolygonHandle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 3,
+  },
 });

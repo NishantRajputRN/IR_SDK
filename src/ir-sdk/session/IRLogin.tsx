@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Modal, StyleSheet, View } from 'react-native';
+import {
+  AppState,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import Orientation from 'react-native-orientation-locker';
 import type { AuditResult } from '../context/AuditContext';
 import { AuditSDK } from '../components/AuditSDK';
@@ -30,6 +37,7 @@ import {
   type RegisterSkuPayload,
   type SkuApiOptions,
 } from '../services/sku';
+import { imageProcessing } from '../native/ImageProcessing';
 
 export type IRSessionOptions = SessionUploadOptions;
 
@@ -224,6 +232,9 @@ export const IRLogin = {
   registerSku(payload: RegisterSkuPayload, options?: SkuApiOptions) {
     return registerSku(payload, options);
   },
+  stitchImages(imageUris: string[], minOverlapPercent = 25) {
+    return imageProcessing.stitchImages(imageUris, minOverlapPercent);
+  },
 };
 
 /**
@@ -232,6 +243,8 @@ export const IRLogin = {
  */
 export function IRSessionHost() {
   const capturedImages = useRef<AuditResult[]>([]);
+  const hasCapturedImage = useRef(false);
+  const [showCloseConfirmation, setShowCloseConfirmation] = useState(false);
   const [session, setSession] = useState<ActiveSession | undefined>(() =>
     pendingSession
       ? { id: pendingSession.id, options: pendingSession.options }
@@ -264,7 +277,19 @@ export function IRSessionHost() {
 
   useEffect(() => {
     capturedImages.current = [];
+    hasCapturedImage.current = false;
+    setShowCloseConfirmation(false);
   }, [session?.id]);
+
+  const requestCloseSession = () => {
+    const shouldConfirm =
+      hasCapturedImage.current || capturedImages.current.length > 0;
+    if (!shouldConfirm) {
+      finishSession([]);
+      return;
+    }
+    setShowCloseConfirmation(true);
+  };
 
   const completeImage = (result: AuditResult) => {
     if (
@@ -322,7 +347,7 @@ export function IRSessionHost() {
       navigationBarTranslucent
       hardwareAccelerated
       supportedOrientations={['portrait', 'landscape']}
-      onRequestClose={() => finishSession([])}
+      onRequestClose={requestCloseSession}
     >
       <View style={styles.fullScreenModal}>
         {session && (
@@ -334,10 +359,66 @@ export function IRSessionHost() {
               imageCounter: 1,
             }}
             initialOrientation={session.options.capture_orientation}
+            showOverlapGuide={
+              session.options.enable_panorama_stitching !== false &&
+              session.options.show_overlap_guide
+            }
+            overlapGuidePercent={session.options.overlap_guide_percent}
+            onImageCaptured={() => {
+              hasCapturedImage.current = true;
+            }}
             onComplete={completeImage}
             onFinish={finish}
-            onClose={() => finishSession([])}
+            onClose={requestCloseSession}
           />
+        )}
+        {showCloseConfirmation && (
+          <View style={styles.confirmationOverlay}>
+            <Pressable
+              accessibilityLabel="Stay in capture session"
+              onPress={() => setShowCloseConfirmation(false)}
+              style={StyleSheet.absoluteFill}
+            />
+            <View accessibilityRole="alert" style={styles.confirmationCard}>
+              <View style={styles.warningIconCircle}>
+                <Text style={styles.warningIcon}>!</Text>
+              </View>
+              <Text style={styles.confirmationTitle}>
+                Exit capture session?
+              </Text>
+              <Text style={styles.confirmationMessage}>
+                Your captured images have not been uploaded yet. Do you want to
+                leave this session?
+              </Text>
+              <View style={styles.confirmationActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setShowCloseConfirmation(false)}
+                  style={({ pressed }) => [
+                    styles.confirmationButton,
+                    styles.stayButton,
+                    pressed && styles.buttonPressed,
+                  ]}
+                >
+                  <Text style={styles.stayButtonText}>Stay</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setShowCloseConfirmation(false);
+                    finishSession([]);
+                  }}
+                  style={({ pressed }) => [
+                    styles.confirmationButton,
+                    styles.exitButton,
+                    pressed && styles.buttonPressed,
+                  ]}
+                >
+                  <Text style={styles.exitButtonText}>Exit Session</Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
         )}
       </View>
     </Modal>
@@ -349,4 +430,86 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#000',
   },
+  confirmationOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 100,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 16,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+  },
+  confirmationCard: {
+    width: '88%',
+    maxWidth: 350,
+    alignItems: 'center',
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 15,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.18)',
+    backgroundColor: '#17191d',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.42,
+    shadowRadius: 20,
+    elevation: 18,
+  },
+  warningIconCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+    backgroundColor: 'rgba(255,164,45,0.15)',
+    borderWidth: 1.5,
+    borderColor: '#ff9f2f',
+  },
+  warningIcon: {
+    color: '#ffad42',
+    fontSize: 21,
+    fontWeight: '800',
+    lineHeight: 23,
+  },
+  confirmationTitle: {
+    color: '#fff',
+    fontSize: 17,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  confirmationMessage: {
+    maxWidth: 290,
+    marginTop: 6,
+    color: '#c9cbd1',
+    fontSize: 13,
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+  confirmationActions: {
+    width: '100%',
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+  },
+  confirmationButton: {
+    flex: 1,
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 11,
+  },
+  stayButton: {
+    borderWidth: 1,
+    borderColor: '#51555e',
+    backgroundColor: '#25282e',
+  },
+  exitButton: { backgroundColor: '#d74747' },
+  stayButtonText: { color: '#fff', fontSize: 14, fontWeight: '700' },
+  exitButtonText: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  buttonPressed: { opacity: 0.75, transform: [{ scale: 0.98 }] },
 });

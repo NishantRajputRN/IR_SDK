@@ -17,6 +17,8 @@ export {
 export { saveStoreData } from './services/storeData';
 export { getAllSkus, getCachedSkus, registerSku } from './services/sku';
 export { IRLogin, IRSessionHost } from './session/IRLogin';
+export { imageProcessing } from './native/ImageProcessing';
+export type { StitchResult } from './native/ImageProcessing';
 export {
   clearSDKAuth,
   getSDKAccessToken,

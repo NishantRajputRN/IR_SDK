@@ -18,6 +18,7 @@ export {
   getAllSkus,
   getCachedSkus,
   registerSku,
+  imageProcessing,
   IRLogin,
   IRSessionHost,
   initializeSDKAuth,
@@ -45,4 +46,5 @@ export type {
   RegisterSkuPayload,
   SkuApiOptions,
   SkuCatalogItem,
+  StitchResult,
 } from './ir-sdk';

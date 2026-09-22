@@ -29,8 +29,11 @@ export type AuditSDKConfig = {
   initialOrientation?: CaptureOrientation;
   uploadUrl?: string;
   onComplete?: (result: AuditResult) => void;
+  onImageCaptured?: (imageUri: string) => void;
   onFinish?: () => void | Promise<void>;
   onClose?: () => void;
+  showOverlapGuide?: boolean;
+  overlapGuidePercent?: number;
 };
 
 type AuditState = {
@@ -65,6 +68,8 @@ type AuditContextValue = AuditState & {
   onComplete?: (result: AuditResult) => void;
   onFinish?: () => void | Promise<void>;
   onClose?: () => void;
+  showOverlapGuide: boolean;
+  overlapGuidePercent: number;
 };
 
 const defaultMetadata: AuditMetadata = {
@@ -81,8 +86,11 @@ export function AuditProvider({
   initialOrientation,
   uploadUrl = 'https://example.com/api/shelf-audits',
   onComplete,
+  onImageCaptured,
   onFinish,
   onClose,
+  showOverlapGuide = false,
+  overlapGuidePercent = 30,
 }: AuditSDKConfig & { children: ReactNode }) {
   const [state, setState] = useState<AuditState>({
     step: 'camera',
@@ -102,15 +110,19 @@ export function AuditProvider({
     }));
   }, []);
 
-  const setImage = useCallback((imageUri: string) => {
-    setState((current) => ({
-      ...current,
-      imageUri,
-      crop: undefined,
-      blur: undefined,
-      uploadStatus: 'idle',
-    }));
-  }, []);
+  const setImage = useCallback(
+    (imageUri: string) => {
+      setState((current) => ({
+        ...current,
+        imageUri,
+        crop: undefined,
+        blur: undefined,
+        uploadStatus: 'idle',
+      }));
+      onImageCaptured?.(imageUri);
+    },
+    [onImageCaptured]
+  );
 
   const replaceImage = useCallback((imageUri: string) => {
     setState((current) => ({
@@ -208,6 +220,8 @@ export function AuditProvider({
       onComplete,
       onFinish,
       onClose,
+      showOverlapGuide,
+      overlapGuidePercent: Math.max(20, Math.min(45, overlapGuidePercent)),
     }),
     [
       state,
@@ -225,6 +239,8 @@ export function AuditProvider({
       onComplete,
       onFinish,
       onClose,
+      showOverlapGuide,
+      overlapGuidePercent,
     ]
   );
 

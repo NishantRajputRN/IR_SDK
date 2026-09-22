@@ -1,6 +1,93 @@
 #import "IrSdk.h"
 #import <CoreImage/CoreImage.h>
 #import <UIKit/UIKit.h>
+#include <vector>
+
+struct IRStitchPixels {
+  size_t width;
+  size_t height;
+  std::vector<uint8_t> rgba;
+};
+
+static UIImage *IRScaleImageToHeight(UIImage *image, CGFloat targetHeight) {
+  if (fabs(image.size.height - targetHeight) < 0.5) return image;
+  CGFloat targetWidth = image.size.width * targetHeight / image.size.height;
+  UIGraphicsBeginImageContextWithOptions(CGSizeMake(targetWidth, targetHeight), YES, 1.0);
+  [image drawInRect:CGRectMake(0, 0, targetWidth, targetHeight)];
+  UIImage *scaled = UIGraphicsGetImageFromCurrentImageContext();
+  UIGraphicsEndImageContext();
+  return scaled;
+}
+
+static IRStitchPixels IRGetStitchPixels(UIImage *image) {
+  CGImageRef cgImage = image.CGImage;
+  size_t width = CGImageGetWidth(cgImage);
+  size_t height = CGImageGetHeight(cgImage);
+  IRStitchPixels pixels{width, height, std::vector<uint8_t>(width * height * 4)};
+  CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+  CGContextRef context = CGBitmapContextCreate(
+    pixels.rgba.data(), width, height, 8, width * 4, colorSpace,
+    kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+  );
+  CGColorSpaceRelease(colorSpace);
+  if (context != nil) {
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), cgImage);
+    CGContextRelease(context);
+  }
+  return pixels;
+}
+
+static NSDictionary *IRFindHorizontalOverlap(
+  UIImage *leftImage,
+  UIImage *rightImage,
+  double minimumPercent,
+  NSString **errorMessage
+) {
+  IRStitchPixels left = IRGetStitchPixels(leftImage);
+  IRStitchPixels right = IRGetStitchPixels(rightImage);
+  size_t minimumWidth = MIN(left.width, right.width);
+  size_t minimumOverlap = MAX(1, (size_t)(minimumWidth * minimumPercent / 100.0));
+  size_t maximumOverlap = MAX(minimumOverlap, (size_t)(minimumWidth * 0.75));
+  size_t overlapStep = MAX(2, minimumWidth / 55);
+  size_t sampleStep = MAX(3, left.height / 90);
+  size_t bestOverlap = minimumOverlap;
+  double bestDifference = DBL_MAX;
+
+  for (size_t overlap = minimumOverlap; overlap <= maximumOverlap; overlap += overlapStep) {
+    double difference = 0;
+    size_t samples = 0;
+    for (size_t row = sampleStep; row + sampleStep < left.height; row += sampleStep) {
+      for (size_t offset = 0; offset < overlap; offset += sampleStep) {
+        size_t leftIndex = (row * left.width + left.width - overlap + offset) * 4;
+        size_t rightIndex = (row * right.width + offset) * 4;
+        for (size_t channel = 0; channel < 3; channel += 1) {
+          difference += abs((int)left.rgba[leftIndex + channel] -
+                            (int)right.rgba[rightIndex + channel]);
+          samples += 1;
+        }
+      }
+    }
+    double averageDifference = samples > 0 ? difference / samples : DBL_MAX;
+    if (averageDifference < bestDifference) {
+      bestDifference = averageDifference;
+      bestOverlap = overlap;
+    }
+  }
+  double confidence = MAX(0, MIN(1, 1.0 - bestDifference / 128.0));
+  if (confidence < 0.35) {
+    if (errorMessage != nil) {
+      *errorMessage = [NSString stringWithFormat:
+        @"Images do not have enough reliable overlap. Keep at least %.0f%% of the previous image visible.",
+        minimumPercent];
+    }
+    return nil;
+  }
+  return @{
+    @"pixels": @(bestOverlap),
+    @"overlapPercent": @((double)bestOverlap / minimumWidth * 100.0),
+    @"confidence": @(confidence)
+  };
+}
 
 @implementation IrSdk
 - (NSNumber *)multiply:(double)a b:(double)b {
@@ -251,6 +338,121 @@
     resolve([NSURL fileURLWithPath:destination].absoluteString);
   } @catch (NSException *exception) {
     reject(@"E_IMAGE_CROP", exception.reason, nil);
+  }
+}
+
+- (void)stitchImages:(NSArray<NSString *> *)uris
+    minOverlapPercent:(double)minOverlapPercent
+              resolve:(RCTPromiseResolveBlock)resolve
+               reject:(RCTPromiseRejectBlock)reject
+{
+  @try {
+    if (uris.count == 0) {
+      reject(@"E_IMAGE_STITCH", @"At least one image is required", nil);
+      return;
+    }
+    NSMutableArray<UIImage *> *originals = [NSMutableArray array];
+    CGFloat targetHeight = CGFLOAT_MAX;
+    for (NSUInteger index = 0; index < uris.count; index += 1) {
+      NSURL *url = [NSURL URLWithString:uris[index]];
+      if (!url.isFileURL) url = [NSURL fileURLWithPath:uris[index]];
+      UIImage *image = [UIImage imageWithContentsOfFile:url.path];
+      if (image == nil) {
+        reject(@"E_IMAGE_STITCH",
+               [NSString stringWithFormat:@"Unable to decode image %lu", (unsigned long)index + 1],
+               nil);
+        return;
+      }
+      [originals addObject:image];
+      targetHeight = MIN(targetHeight, image.size.height);
+    }
+    targetHeight = MIN(targetHeight, 1600);
+    NSMutableArray<UIImage *> *images = [NSMutableArray array];
+    for (UIImage *image in originals) {
+      [images addObject:IRScaleImageToHeight(image, targetHeight)];
+    }
+
+    double requiredOverlap = MAX(10, MIN(70, minOverlapPercent));
+    NSMutableArray<NSDictionary *> *matches = [NSMutableArray array];
+    CGFloat outputWidth = images.firstObject.size.width;
+    for (NSUInteger index = 1; index < images.count; index += 1) {
+      NSString *overlapError = nil;
+      NSDictionary *match = IRFindHorizontalOverlap(
+        images[index - 1], images[index], requiredOverlap, &overlapError
+      );
+      if (match == nil) {
+        reject(@"E_IMAGE_STITCH", overlapError, nil);
+        return;
+      }
+      [matches addObject:match];
+      outputWidth += images[index].size.width - [match[@"pixels"] doubleValue];
+    }
+
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(outputWidth, targetHeight), YES, 1.0);
+    [[UIColor blackColor] setFill];
+    UIRectFill(CGRectMake(0, 0, outputWidth, targetHeight));
+    CGFloat x = 0;
+    [images.firstObject drawAtPoint:CGPointZero];
+    x = images.firstObject.size.width;
+    for (NSUInteger index = 1; index < images.count; index += 1) {
+      CGFloat overlap = [matches[index - 1][@"pixels"] doubleValue];
+      x -= overlap;
+      UIImage *image = images[index];
+      NSUInteger strips = 24;
+      CGFloat stripWidth = MAX(1, overlap / strips);
+      for (NSUInteger strip = 0; strip < strips; strip += 1) {
+        CGFloat sourceX = strip * stripWidth;
+        if (sourceX >= overlap) break;
+        CGFloat width = MIN(stripWidth, overlap - sourceX);
+        CGImageRef stripImage = CGImageCreateWithImageInRect(
+          image.CGImage,
+          CGRectMake(sourceX, 0, width, targetHeight)
+        );
+        if (stripImage != nil) {
+          UIImage *part = [UIImage imageWithCGImage:stripImage];
+          [part drawInRect:CGRectMake(x + sourceX, 0, width, targetHeight)
+                blendMode:kCGBlendModeNormal
+                     alpha:(CGFloat)(strip + 1) / strips];
+          CGImageRelease(stripImage);
+        }
+      }
+      if (overlap < image.size.width) {
+        CGImageRef remainderRef = CGImageCreateWithImageInRect(
+          image.CGImage,
+          CGRectMake(overlap, 0, image.size.width - overlap, targetHeight)
+        );
+        if (remainderRef != nil) {
+          UIImage *remainder = [UIImage imageWithCGImage:remainderRef];
+          [remainder drawAtPoint:CGPointMake(x + overlap, 0)];
+          CGImageRelease(remainderRef);
+        }
+      }
+      x += image.size.width;
+    }
+    UIImage *combined = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    NSData *jpeg = UIImageJPEGRepresentation(combined, 0.92);
+    NSString *filename = [NSString stringWithFormat:@"ir-stitched-%@.jpg", NSUUID.UUID.UUIDString];
+    NSString *destination = [NSTemporaryDirectory() stringByAppendingPathComponent:filename];
+    if (![jpeg writeToFile:destination atomically:YES]) {
+      reject(@"E_IMAGE_STITCH", @"Unable to save stitched image", nil);
+      return;
+    }
+    NSMutableArray *overlapResults = [NSMutableArray array];
+    for (NSUInteger index = 0; index < matches.count; index += 1) {
+      [overlapResults addObject:@{
+        @"first": @(index),
+        @"second": @(index + 1),
+        @"overlapPercent": matches[index][@"overlapPercent"],
+        @"confidence": matches[index][@"confidence"]
+      }];
+    }
+    resolve(@{
+      @"combinedImagePath": [NSURL fileURLWithPath:destination].absoluteString,
+      @"overlapResults": overlapResults
+    });
+  } @catch (NSException *exception) {
+    reject(@"E_IMAGE_STITCH", exception.reason, nil);
   }
 }
 
