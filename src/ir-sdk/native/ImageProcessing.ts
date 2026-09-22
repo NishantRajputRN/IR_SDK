@@ -82,10 +82,10 @@ const fallback: ImageProcessingModule = {
     }
     return {
       points: [
-        { x: 5, y: 5 },
-        { x: 95, y: 5 },
-        { x: 95, y: 95 },
-        { x: 5, y: 95 },
+        { x: 2, y: 2 },
+        { x: 98, y: 2 },
+        { x: 98, y: 98 },
+        { x: 2, y: 98 },
       ],
       confidence: 0,
     };

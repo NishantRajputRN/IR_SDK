@@ -15,10 +15,10 @@ import { imageProcessing } from '../native/ImageProcessing';
 import type { ShelfPoint } from '../types/audit';
 
 const INITIAL_POINTS: [ShelfPoint, ShelfPoint, ShelfPoint, ShelfPoint] = [
-  { x: 5, y: 5 },
-  { x: 95, y: 5 },
-  { x: 95, y: 95 },
-  { x: 5, y: 95 },
+  { x: 2, y: 2 },
+  { x: 98, y: 2 },
+  { x: 98, y: 98 },
+  { x: 2, y: 98 },
 ];
 
 function PolygonEdge({
@@ -139,23 +139,19 @@ export function CropScreen() {
         setImageSize({ width: imageWidth, height: imageHeight }),
       () => setImageSize({ width: 1, height: 1 })
     );
+    setPoints(INITIAL_POINTS);
     setChecking(true);
-    setMessage('Detecting shelf boundaries…');
-    Promise.all([
-      imageProcessing.detectShelf(uri),
-      imageProcessing.analyzeBlur(uri),
-    ])
-      .then(([detection, result]) => {
+    setMessage('Checking image quality…');
+    imageProcessing
+      .analyzeBlur(uri)
+      .then((result) => {
         if (!active) return;
-        setPoints(detection.points);
         setBlur(result);
         setIsBlurry(result.isBlurry);
         setMessage(
           result.isBlurry
             ? 'Photo may be blurred. Retake for better quality.'
-            : detection.confidence < 0.2
-              ? 'Shelf auto-detection is uncertain. Adjust the four corners.'
-              : 'Shelf detected. Adjust corners if required.'
+            : 'Adjust the corners if required.'
         );
       })
       .catch(() => {
@@ -336,6 +332,12 @@ export function CropScreen() {
             resizeMethod="scale"
             fadeDuration={0}
           />
+          <View pointerEvents="none" style={styles.grid}>
+            <View style={[styles.gridV, styles.gridV1]} />
+            <View style={[styles.gridV, styles.gridV2]} />
+            <View style={[styles.gridH, styles.gridH1]} />
+            <View style={[styles.gridH, styles.gridH2]} />
+          </View>
           {[0, 1, 2, 3].map((index) => (
             <PolygonEdge
               key={`edge-${index}`}
