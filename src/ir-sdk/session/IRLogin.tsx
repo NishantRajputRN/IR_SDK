@@ -13,6 +13,7 @@ import { AuditSDK } from '../components/AuditSDK';
 import {
   uploadSessionImages,
   getPendingSessionUploads,
+  getSessionUploadImageStatuses,
   getBatchIdForImages,
   getSessionOrientation,
   retryPendingSessionUploads,
@@ -217,6 +218,7 @@ export const IRLogin = {
   },
   retryPendingUploads: retryPendingSessionUploads,
   getPendingUploads: getPendingSessionUploads,
+  getUploadImageStatuses: getSessionUploadImageStatuses,
   saveStoreData(
     payload: StoreDataPayload,
     options?: SaveStoreDataOptions

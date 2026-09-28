@@ -5,6 +5,7 @@ import { durableFiles } from '../native/DurableFiles';
 import { getSDKAccessToken, getSDKAuthSession } from './auth';
 
 const SESSION_QUEUE_KEY = '@ir-sdk/session-upload-queue-v1';
+const SESSION_UPLOAD_HISTORY_KEY = '@ir-sdk/session-upload-history-v1';
 const SESSION_ORIENTATION_KEY = '@ir-sdk/session-orientations-v1';
 const SESSION_BATCH_MAP_KEY = '@ir-sdk/session-batch-map-v1';
 const PRESIGNED_URL_MAX_AGE_MS = 23 * 60 * 60 * 1000;
@@ -127,6 +128,16 @@ export type PendingSessionUpload = {
   lastError?: string;
 };
 
+export type SessionUploadImageStatus = {
+  id: string;
+  jobId: string;
+  imageUri: string;
+  status: 'pending' | 'uploaded' | 'failed';
+  batchId?: string;
+  createdAt: string;
+  lastError?: string;
+};
+
 type StoredSessionUpload = PendingSessionUpload & {
   images: AuditResult[];
   options: SessionUploadOptions;
@@ -148,6 +159,40 @@ const readQueue = async (): Promise<StoredSessionUpload[]> => {
 
 const saveQueue = (jobs: StoredSessionUpload[]) =>
   AsyncStorage.setItem(SESSION_QUEUE_KEY, JSON.stringify(jobs));
+
+const readUploadHistory = async (): Promise<SessionUploadImageStatus[]> => {
+  const stored = await AsyncStorage.getItem(SESSION_UPLOAD_HISTORY_KEY);
+  if (!stored) return [];
+  try {
+    return JSON.parse(stored) as SessionUploadImageStatus[];
+  } catch {
+    return [];
+  }
+};
+
+async function saveUploadedJobHistory(
+  job: StoredSessionUpload,
+  batchId: string
+) {
+  const current = await readUploadHistory();
+  const completed = job.images.map(({ imageUri }, index) => ({
+    id: `${job.id}-${index}`,
+    jobId: job.id,
+    imageUri,
+    status: 'uploaded' as const,
+    batchId,
+    createdAt: job.createdAt,
+  }));
+  const completedIds = new Set(completed.map(({ id }) => id));
+  await AsyncStorage.setItem(
+    SESSION_UPLOAD_HISTORY_KEY,
+    JSON.stringify(
+      [...completed, ...current.filter(({ id }) => !completedIds.has(id))]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 200)
+    )
+  );
+}
 
 async function updateJob(updated: StoredSessionUpload) {
   const jobs = await readQueue();
@@ -299,6 +344,12 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
     // The host application renders and persists these images after the SDK
     // closes, so return durable local device URIs instead of server URLs.
     const urls = job.images.map(({ imageUri }) => imageUri);
+    try {
+      await saveUploadedJobHistory(job, batch.batch_id);
+    } catch {
+      // Upload success must not be retried just because local UI history could
+      // not be written.
+    }
     await removeJob(job.id);
     return sessionResult(urls, batch.batch_id);
   } finally {
@@ -392,5 +443,26 @@ export async function getPendingSessionUploads(): Promise<
       createdAt,
       lastError,
     })
+  );
+}
+
+export async function getSessionUploadImageStatuses(): Promise<
+  SessionUploadImageStatus[]
+> {
+  const [jobs, history] = await Promise.all([readQueue(), readUploadHistory()]);
+  const pending = jobs.flatMap((job) =>
+    job.images.map(({ imageUri }, index) => ({
+      id: `${job.id}-${index}`,
+      jobId: job.id,
+      imageUri,
+      status: job.lastError ? ('failed' as const) : ('pending' as const),
+      batchId: job.batch?.batch_id || job.options.batch_id,
+      createdAt: job.createdAt,
+      lastError: job.lastError,
+    }))
+  );
+  const pendingIds = new Set(pending.map(({ id }) => id));
+  return [...pending, ...history.filter(({ id }) => !pendingIds.has(id))].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt)
   );
 }

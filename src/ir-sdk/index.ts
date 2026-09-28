@@ -10,6 +10,7 @@ export { ReviewScreen } from './screens/ReviewScreen';
 export { uploadQueue } from './services/uploadQueue';
 export {
   getPendingSessionUploads,
+  getSessionUploadImageStatuses,
   getBatchIdForImages,
   retryPendingSessionUploads,
   uploadSessionImages,
@@ -41,6 +42,7 @@ export type {
 export type { IRSessionOptions } from './session/IRLogin';
 export type {
   PendingSessionUpload,
+  SessionUploadImageStatus,
   SessionUploadOptions,
 } from './services/sessionUpload';
 export type {
