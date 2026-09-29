@@ -34,11 +34,14 @@ import {
 import {
   getAllSkus,
   getCachedSkus,
+  getSkuRegistrationImageStatuses,
   registerSku,
+  retryPendingSkuRegistrations,
   type RegisterSkuPayload,
   type SkuApiOptions,
 } from '../services/sku';
 import { imageProcessing } from '../native/ImageProcessing';
+import { durableFiles } from '../native/DurableFiles';
 
 export type IRSessionOptions = SessionUploadOptions;
 
@@ -155,6 +158,13 @@ export const IRLogin = {
     await clearSDKAuth();
   },
   async StartIRSession(options: IRSessionOptions): Promise<SessionImageUrls> {
+    if (authenticationStatus === 'uninitialized') {
+      const cachedSession = await getSDKAuthSession();
+      if (cachedSession?.accessToken) {
+        authenticationStatus = 'offline';
+        authenticationError = '';
+      }
+    }
     if (authenticationStatus === 'authenticating') {
       throw new Error(
         'IR SDK authentication is still in progress. Please try again.'
@@ -218,7 +228,15 @@ export const IRLogin = {
   },
   retryPendingUploads: retryPendingSessionUploads,
   getPendingUploads: getPendingSessionUploads,
-  getUploadImageStatuses: getSessionUploadImageStatuses,
+  async getUploadImageStatuses() {
+    const [sessionImages, skuTrainingImages] = await Promise.all([
+      getSessionUploadImageStatuses(),
+      getSkuRegistrationImageStatuses(),
+    ]);
+    return [...sessionImages, ...skuTrainingImages].sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+  },
   saveStoreData(
     payload: StoreDataPayload,
     options?: SaveStoreDataOptions
@@ -256,6 +274,7 @@ export function IRSessionHost() {
   useEffect(() => {
     const retryUploads = () => {
       retryPendingSessionUploads().catch(() => undefined);
+      retryPendingSkuRegistrations().catch(() => undefined);
     };
     listeners.add(setSession);
     retryUploads();
@@ -308,9 +327,11 @@ export function IRSessionHost() {
       return;
     }
     if (session.options.skip_session_upload) {
-      const localImageUrls = capturedImages.current.map(
-        (image) => image.imageUri
-      ) as SessionImageUrls;
+      const localImageUrls = (await Promise.all(
+        capturedImages.current.map((image) =>
+          durableFiles.persist(image.imageUri)
+        )
+      )) as SessionImageUrls;
       const batchId = String(session.options.batch_id || '').trim();
       if (batchId) {
         localImageUrls.batchId = batchId;

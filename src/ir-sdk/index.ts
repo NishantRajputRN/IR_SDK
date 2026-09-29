@@ -16,7 +16,13 @@ export {
   uploadSessionImages,
 } from './services/sessionUpload';
 export { saveStoreData } from './services/storeData';
-export { getAllSkus, getCachedSkus, registerSku } from './services/sku';
+export {
+  getAllSkus,
+  getCachedSkus,
+  getSkuRegistrationImageStatuses,
+  registerSku,
+  retryPendingSkuRegistrations,
+} from './services/sku';
 export { IRLogin, IRSessionHost } from './session/IRLogin';
 export { imageProcessing } from './native/ImageProcessing';
 export type { StitchResult } from './native/ImageProcessing';
@@ -52,6 +58,8 @@ export type {
 export type {
   RegisterSkuImage,
   RegisterSkuPayload,
+  RegisterSkuResult,
+  SkuRegistrationImageStatus,
   SkuApiOptions,
   SkuCatalogItem,
 } from './services/sku';

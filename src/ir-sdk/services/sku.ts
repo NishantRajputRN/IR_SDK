@@ -1,7 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { durableFiles } from '../native/DurableFiles';
 
 const DEFAULT_SKU_API_BASE_URL = 'https://shelfassure.parinaam.in/api/v1';
 const SKU_CACHE_KEY = '@ir-sdk/sku-catalog-v1';
+const SKU_REGISTRATION_QUEUE_KEY = '@ir-sdk/sku-registration-queue-v1';
+const SKU_REGISTRATION_HISTORY_KEY = '@ir-sdk/sku-registration-history-v1';
 const SHELFASSURE_USER_ID = '2';
 const SHELFASSURE_PROJECT_CODE = 'emami';
 
@@ -36,6 +39,28 @@ export type RegisterSkuPayload = {
   category_id: string | number;
   subcategory_id: string | number;
   images: RegisterSkuImage[];
+};
+
+type PendingSkuRegistration = {
+  id: string;
+  payload: RegisterSkuPayload;
+  options: Pick<SkuApiOptions, 'apiBaseUrl'>;
+  createdAt: string;
+  attempts: number;
+  lastError?: string;
+};
+
+export type RegisterSkuResult = {
+  queued: boolean;
+  response?: unknown;
+};
+
+export type SkuRegistrationImageStatus = {
+  id: string;
+  jobId: string;
+  imageUri: string;
+  status: 'pending' | 'uploaded';
+  createdAt: string;
 };
 
 const normalizeBaseUrl = (value?: string) =>
@@ -134,7 +159,12 @@ export async function getAllSkus(
       data?: SkuCatalogItem[];
     };
 
-    console.log('getAllSkus responseBody:', `${normalizeBaseUrl(options.apiBaseUrl)}/getAllSkus`, responseBody, authHeaders(authorizationToken));
+    console.log(
+      'getAllSkus responseBody:',
+      `${normalizeBaseUrl(options.apiBaseUrl)}/getAllSkus`,
+      responseBody,
+      authHeaders(authorizationToken)
+    );
     if (!Array.isArray(responseBody.data)) {
       throw new Error('getAllSkus returned an invalid SKU list.');
     }
@@ -150,28 +180,61 @@ export async function getAllSkus(
   }
 }
 
-/** Registers captured training images against an existing ShelfAssure SKU. */
-export async function registerSku(
-  payload: RegisterSkuPayload,
-  options: SkuApiOptions = {}
-): Promise<unknown> {
-  if (!String(payload.skus_name || '').trim()) {
-    throw new Error('skus_name is required.');
+const readRegistrationQueue = async (): Promise<PendingSkuRegistration[]> => {
+  const stored = await AsyncStorage.getItem(SKU_REGISTRATION_QUEUE_KEY);
+  if (!stored) return [];
+  try {
+    const parsed = JSON.parse(stored) as PendingSkuRegistration[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
   }
-  if (
-    !String(payload.sku_id ?? '').trim() ||
-    !String(payload.brand_id ?? '').trim() ||
-    !String(payload.category_id ?? '').trim() ||
-    !String(payload.subcategory_id ?? '').trim()
-  ) {
-    throw new Error(
-      'sku_id, brand_id, category_id, and subcategory_id are required.'
-    );
-  }
-  if (!Array.isArray(payload.images) || payload.images.length === 0) {
-    throw new Error('At least one SKU training image is required.');
-  }
+};
 
+const saveRegistrationQueue = (queue: PendingSkuRegistration[]) =>
+  AsyncStorage.setItem(SKU_REGISTRATION_QUEUE_KEY, JSON.stringify(queue));
+
+const readRegistrationHistory = async (): Promise<
+  SkuRegistrationImageStatus[]
+> => {
+  const stored = await AsyncStorage.getItem(SKU_REGISTRATION_HISTORY_KEY);
+  if (!stored) return [];
+  try {
+    const parsed = JSON.parse(stored) as SkuRegistrationImageStatus[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+async function saveSkuUploadedHistory(
+  payload: RegisterSkuPayload,
+  jobId: string,
+  createdAt: string
+) {
+  const history = await readRegistrationHistory();
+  const uploaded = payload.images.map(({ uri }, index) => ({
+    id: `sku-${jobId}-${index}`,
+    jobId: `sku-${jobId}`,
+    imageUri: uri,
+    status: 'uploaded' as const,
+    createdAt,
+  }));
+  const uploadedIds = new Set(uploaded.map(({ id }) => id));
+  await AsyncStorage.setItem(
+    SKU_REGISTRATION_HISTORY_KEY,
+    JSON.stringify(
+      [...uploaded, ...history.filter(({ id }) => !uploadedIds.has(id))]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 200)
+    )
+  );
+}
+
+async function submitSkuRegistration(
+  payload: RegisterSkuPayload,
+  options: SkuApiOptions
+) {
   const formData = new FormData();
   formData.append('sku_id', String(payload.sku_id));
   formData.append('skus_name', String(payload.skus_name));
@@ -189,7 +252,6 @@ export async function registerSku(
   const authorizationToken =
     options.authorizationToken ||
     (await getShelfAssureToken(options.apiBaseUrl));
-
   const response = await fetch(
     `${normalizeBaseUrl(options.apiBaseUrl)}/registerSku`,
     {
@@ -199,4 +261,127 @@ export async function registerSku(
     }
   );
   return parseResponse(response, 'Registering SKU');
+}
+
+async function queueSkuRegistration(
+  payload: RegisterSkuPayload,
+  options: SkuApiOptions,
+  error: unknown
+) {
+  const persistentImages = await Promise.all(
+    payload.images.map(async (image) => ({
+      ...image,
+      uri: await durableFiles.persist(image.uri),
+    }))
+  );
+  const pending: PendingSkuRegistration = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    payload: { ...payload, images: persistentImages },
+    options: { apiBaseUrl: options.apiBaseUrl },
+    createdAt: new Date().toISOString(),
+    attempts: 0,
+    lastError: error instanceof Error ? error.message : String(error),
+  };
+  await saveRegistrationQueue([...(await readRegistrationQueue()), pending]);
+}
+
+export async function retryPendingSkuRegistrations(): Promise<void> {
+  const queue = await readRegistrationQueue();
+  for (const pending of queue) {
+    try {
+      pending.attempts += 1;
+      await submitSkuRegistration(pending.payload, pending.options);
+      try {
+        await saveSkuUploadedHistory(
+          pending.payload,
+          pending.id,
+          pending.createdAt
+        );
+      } catch {
+        // A local status-history failure must not re-submit a successful SKU.
+      }
+      await saveRegistrationQueue(
+        (await readRegistrationQueue()).filter(({ id }) => id !== pending.id)
+      );
+    } catch (error) {
+      pending.lastError =
+        error instanceof Error ? error.message : String(error);
+      await saveRegistrationQueue(
+        (await readRegistrationQueue()).map((item) =>
+          item.id === pending.id ? pending : item
+        )
+      );
+    }
+  }
+}
+
+export async function getSkuRegistrationImageStatuses(): Promise<
+  SkuRegistrationImageStatus[]
+> {
+  const [queue, history] = await Promise.all([
+    readRegistrationQueue(),
+    readRegistrationHistory(),
+  ]);
+  const pending = queue.flatMap((job) =>
+    job.payload.images.map(({ uri }, index) => ({
+      id: `sku-${job.id}-${index}`,
+      jobId: `sku-${job.id}`,
+      imageUri: uri,
+      status: 'pending' as const,
+      createdAt: job.createdAt,
+    }))
+  );
+  const pendingIds = new Set(pending.map(({ id }) => id));
+  return [...pending, ...history.filter(({ id }) => !pendingIds.has(id))].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt)
+  );
+}
+
+/** Registers captured training images against an existing ShelfAssure SKU. */
+export async function registerSku(
+  payload: RegisterSkuPayload,
+  options: SkuApiOptions = {}
+): Promise<RegisterSkuResult> {
+  if (!String(payload.skus_name || '').trim()) {
+    throw new Error('skus_name is required.');
+  }
+  if (
+    !String(payload.sku_id ?? '').trim() ||
+    !String(payload.brand_id ?? '').trim() ||
+    !String(payload.category_id ?? '').trim() ||
+    !String(payload.subcategory_id ?? '').trim()
+  ) {
+    throw new Error(
+      'sku_id, brand_id, category_id, and subcategory_id are required.'
+    );
+  }
+  if (!Array.isArray(payload.images) || payload.images.length === 0) {
+    throw new Error('At least one SKU training image is required.');
+  }
+
+  try {
+    const jobId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const createdAt = new Date().toISOString();
+    const response = await submitSkuRegistration(payload, options);
+    try {
+      await saveSkuUploadedHistory(payload, jobId, createdAt);
+    } catch {
+      // Registration already succeeded; local UI history is best effort.
+    }
+    return {
+      queued: false,
+      response,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      !/network request failed|failed to fetch|networkerror|timed?\s*out|internet connection/i.test(
+        message
+      )
+    ) {
+      throw error;
+    }
+    await queueSkuRegistration(payload, options, error);
+    return { queued: true };
+  }
 }
