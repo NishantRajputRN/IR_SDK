@@ -10,6 +10,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAudit } from '../context/AuditContext';
 import { imageProcessing } from '../native/ImageProcessing';
 import type { ShelfPoint } from '../types/audit';
@@ -53,6 +54,7 @@ function PolygonEdge({
 }
 
 export function CropScreen() {
+  const insets = useSafeAreaInsets();
   const {
     imageUri: uri,
     setCrop,
@@ -217,7 +219,7 @@ export function CropScreen() {
     [imageFrame.height, imageFrame.width]
   );
 
-  const applyCropAndCheck = async () => {
+  const applyCropAndCheck = async (useBlurryImage = false) => {
     if (!uri || processing) return;
     try {
       setProcessing(true);
@@ -234,23 +236,32 @@ export function CropScreen() {
       };
       setCrop(crop);
       const processed = await imageProcessing.crop(uri, crop);
+      if (!processed || processed === uri) {
+        throw new Error('Image cropping did not create a cropped image.');
+      }
       replaceImage(processed);
       const blurResult = await imageProcessing.analyzeBlur(processed);
       setBlur(blurResult);
       setIsBlurry(blurResult.isBlurry);
       setCropChecked(true);
-      if (blurResult.isBlurry) {
+      if (blurResult.isBlurry && !useBlurryImage) {
         setMessage('Photo may be blurred. Retake or use it anyway.');
       } else {
         setMessage(undefined);
         saveCurrentImage({ imageUri: processed, crop, blur: blurResult });
       }
-    } catch {
-      setMessage('Unable to process this image. Please retake it.');
+    } catch (error) {
+      console.error('IR SDK image crop failed:', error);
+      setMessage('Unable to crop this image. Please retake it.');
     } finally {
       setProcessing(false);
     }
   };
+
+  const hideLandscapeCornerHint =
+    isLandscape &&
+    (message === 'Adjust the corners if required.' ||
+      message === 'Adjust the four corners around the shelf.');
 
   return (
     <View style={[styles.page, isLandscape && styles.landscapePage]}>
@@ -369,7 +380,7 @@ export function CropScreen() {
         </View>
       </View>
 
-      {(message || checking || processing) && (
+      {(message || checking || processing) && !hideLandscapeCornerHint && (
         <View
           pointerEvents="none"
           style={[
@@ -387,7 +398,13 @@ export function CropScreen() {
         </View>
       )}
 
-      <View style={[styles.zoomRow, isLandscape && styles.landscapeZoomRow]}>
+      <View
+        style={[
+          styles.zoomRow,
+          isLandscape && styles.landscapeZoomRow,
+          isLandscape && { right: insets.right },
+        ]}
+      >
         <Pressable
           onPress={() => setZoom((value) => Math.max(1, value - 0.15))}
           style={[styles.zoomButton, isLandscape && styles.landscapeZoomButton]}
@@ -403,33 +420,17 @@ export function CropScreen() {
         </Pressable>
       </View>
 
-      <View style={[styles.actions, isLandscape && styles.landscapeActions]}>
-        <Pressable
-          disabled={processing}
-          onPress={() => {
-            setPoints(INITIAL_POINTS);
-            setZoom(1);
-            setCropChecked(false);
-          }}
-          style={[styles.action, isLandscape && styles.landscapeAction]}
-        >
-          <Text
-            style={[
-              styles.actionIcon,
-              isLandscape && styles.landscapeActionIcon,
-            ]}
-          >
-            ↶
-          </Text>
-          <Text
-            style={[
-              styles.actionText,
-              isLandscape && styles.landscapeActionText,
-            ]}
-          >
-            Reset
-          </Text>
-        </Pressable>
+      <View
+        style={[
+          styles.actions,
+          isLandscape
+            ? [styles.landscapeActions, { right: insets.right }]
+            : {
+                height: 90 + insets.bottom,
+                paddingBottom: insets.bottom,
+              },
+        ]}
+      >
         <Pressable
           disabled={processing}
           onPress={() => goToStep('camera')}
@@ -452,10 +453,16 @@ export function CropScreen() {
             Retake
           </Text>
         </Pressable>
-        {isBlurry && cropChecked && !checking ? (
+        {isBlurry && !checking ? (
           <Pressable
             disabled={processing}
-            onPress={() => saveCurrentImage()}
+            onPress={() => {
+              if (cropChecked) {
+                saveCurrentImage();
+                return;
+              }
+              void applyCropAndCheck(true);
+            }}
             style={[styles.action, isLandscape && styles.landscapeAction]}
           >
             <Text
@@ -478,7 +485,7 @@ export function CropScreen() {
         ) : (
           <Pressable
             disabled={checking || processing}
-            onPress={applyCropAndCheck}
+            onPress={() => void applyCropAndCheck(false)}
             style={[styles.action, isLandscape && styles.landscapeAction]}
           >
             <Text

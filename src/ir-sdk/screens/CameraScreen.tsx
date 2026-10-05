@@ -15,6 +15,7 @@ import {
   useCameraPermission,
 } from 'react-native-vision-camera';
 import Orientation, { OrientationType } from 'react-native-orientation-locker';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraOverlay } from '../components/CameraOverlay';
 import { ActionButton } from '../components/ui';
 import { useAlignment } from '../hooks/useAlignment';
@@ -39,6 +40,7 @@ function alignmentInstruction(
 }
 
 export function CameraScreen() {
+  const insets = useSafeAreaInsets();
   const {
     metadata,
     orientation,
@@ -282,7 +284,12 @@ export function CameraScreen() {
         {overlapGuide}
         <CameraOverlay alignment={alignment} orientation={captureOrientation} />
 
-        <View style={styles.landscapeTopBar}>
+        <View
+          style={[
+            styles.landscapeTopBar,
+            { top: 16 + insets.top, left: 18 + insets.left },
+          ]}
+        >
           <Pressable
             accessibilityLabel="Close camera"
             onPress={closeCamera}
@@ -300,11 +307,26 @@ export function CameraScreen() {
           </View>
         </View>
 
-        <Text numberOfLines={2} style={styles.landscapeInstruction}>
+        <Text
+          numberOfLines={2}
+          style={[
+            styles.landscapeInstruction,
+            { bottom: 20 + insets.bottom },
+          ]}
+        >
           {instruction}
         </Text>
 
-        <View style={styles.landscapeControls}>
+        <View
+          style={[
+            styles.landscapeControls,
+            {
+              right: 20 + insets.right,
+              top: insets.top,
+              bottom: insets.bottom,
+            },
+          ]}
+        >
           <Pressable
             accessibilityLabel="Toggle flash"
             disabled={!canUseFlash}
@@ -438,7 +460,15 @@ export function CameraScreen() {
         {overlapGuide}
         <CameraOverlay alignment={alignment} orientation={captureOrientation} />
       </View>
-      <View style={styles.controls}>
+      <View
+        style={[
+          styles.controls,
+          {
+            height: 135 + insets.bottom,
+            paddingBottom: insets.bottom,
+          },
+        ]}
+      >
         {capturedImages.length > 0 ? (
           <Pressable
             accessibilityLabel={`View ${capturedImages.length} captured images`}

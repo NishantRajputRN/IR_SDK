@@ -60,7 +60,11 @@ const fallback: ImageProcessingModule = {
     if (typeof irSdk.cropImage === 'function') {
       return irSdk.cropImage(uri, rect.x, rect.y, rect.width, rect.height);
     }
-    return Promise.resolve(uri);
+    return Promise.reject(
+      new Error(
+        'Native image cropping is unavailable. Rebuild the application with the updated IR SDK.'
+      )
+    );
   },
   detectShelf: async (uri) => {
     try {
