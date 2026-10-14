@@ -57,7 +57,6 @@ export function CameraScreen() {
   const { hasPermission, requestPermission } = useCameraPermission();
   const devices = useCameraDevices();
   const camera = useRef<Camera>(null);
-  const cameraInitializedAt = useRef(0);
   const [flash, setFlash] = useState<'off' | 'on'>('off');
   const [cameraReady, setCameraReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -132,6 +131,13 @@ export function CameraScreen() {
   }, [canUseFlash]);
 
   useEffect(() => {
+    if (!cameraReady || !device?.supportsFocus) return;
+    camera.current?.focus({ x: width / 2, y: height / 2 }).catch(() => {
+      // Continuous autofocus remains active when explicit focus is rejected.
+    });
+  }, [cameraReady, device?.supportsFocus, height, width]);
+
+  useEffect(() => {
     if (!orientationSelected) return;
     if (orientation === 'landscape') {
       Orientation.lockToLandscape();
@@ -173,24 +179,6 @@ export function CameraScreen() {
     }
     try {
       setBusy(true);
-      // onInitialized means the native camera is available, but AE/AF can still
-      // be settling. Capturing immediately produces a visibly soft first frame
-      // on several Android camera implementations.
-      const warmupRemaining = Math.max(
-        0,
-        350 - (Date.now() - cameraInitializedAt.current)
-      );
-      if (warmupRemaining > 0) {
-        await new Promise<void>((resolve) =>
-          setTimeout(resolve, warmupRemaining)
-        );
-      }
-      if (device?.supportsFocus) {
-        await camera.current.focus({ x: width / 2, y: height / 2 });
-        // A short settle keeps the shot sharp without adding a noticeable
-        // delay after the shutter is pressed.
-        await new Promise<void>((resolve) => setTimeout(resolve, 300));
-      }
       const imageUri = await captureShelfPhoto(
         camera.current,
         canUseFlash && device?.hasFlash ? flash : 'off'
@@ -257,11 +245,12 @@ export function CameraScreen() {
         isActive
         photo
         onInitialized={() => {
-          cameraInitializedAt.current = Date.now();
           setCameraReady(true);
         }}
         torch={canUseFlash && device.hasTorch && flash === 'on' ? 'on' : 'off'}
-        photoQualityBalance="quality"
+        // Balanced keeps the selected max-resolution format while avoiding the
+        // slower vendor post-processing path used by the `quality` preference.
+        photoQualityBalance="balanced"
         resizeMode="cover"
       />
     ) : (

@@ -16,6 +16,7 @@ export {
   uploadSessionImages,
 } from './services/sessionUpload';
 export { saveStoreData } from './services/storeData';
+export { identifySkus } from './services/skuIdentification';
 export {
   getAllSkus,
   getCachedSkus,
@@ -55,6 +56,11 @@ export type {
   SaveStoreDataOptions,
   StoreDataPayload,
 } from './services/storeData';
+export type {
+  SkuCountItem,
+  SkuCountReport,
+  SkuIdentificationOptions,
+} from './services/skuIdentification';
 export type {
   RegisterSkuImage,
   RegisterSkuPayload,

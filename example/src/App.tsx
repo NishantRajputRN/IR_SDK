@@ -34,6 +34,7 @@ export default function App() {
       app_id: '579588bc-7feb-4331-be12-267d1e095441',
       category_id: '512',
       category_name: 'Shampoo',
+      sub_category: 'Shampoo',
       shelf_type: 'Primary Shelf',
     });
     setSessionImages(images);

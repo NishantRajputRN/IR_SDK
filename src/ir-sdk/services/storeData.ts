@@ -4,7 +4,8 @@ export type StoreDataPayload = {
   MID: string | number;
   Keys: string;
   UserId: string;
-  JsonData: Record<string, unknown>[];
+  JsonData: Record<string, unknown> | Record<string, unknown>[];
+  sessionId?: string;
 };
 
 export type SaveStoreDataOptions = {
@@ -28,9 +29,9 @@ export async function saveStoreData(
   if (!String(payload.UserId ?? '').trim()) {
     throw new Error('UserId is required to save store data.');
   }
-  if (!Array.isArray(payload.JsonData)) {
-    throw new Error('JsonData must be an array.');
-  }
+  // if (!Array.isArray(payload.JsonData)) {
+  //   throw new Error('JsonData must be an array.');
+  // }
 
   const accessToken = await getSDKAccessToken();
   const authSession = await getSDKAuthSession();
@@ -39,21 +40,54 @@ export async function saveStoreData(
   if (!requestUrl.startsWith(`${authSession.apiBaseUrl}/`)) {
     throw new Error('Store data URL must use the configured IR API base URL.');
   }
-  const response = await fetch(requestUrl, {
+  const requestBody = {
+    MID: payload.MID,
+    Keys: String(payload.Keys),
+    UserId: String(payload.UserId),
+    JsonData: payload.JsonData,
+    ...(String(payload.sessionId || '').trim()
+      ? { sessionId: String(payload.sessionId).trim() }
+      : {}),
+  };
+
+  console.info('[IR SDK][Store Data] API request', {
+    url: requestUrl,
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify({
-      MID: payload.MID,
-      Keys: String(payload.Keys),
-      UserId: String(payload.UserId),
-      JsonData: payload.JsonData,
-    }),
+    MID: requestBody.MID,
+    Keys: requestBody.Keys,
+    UserId: requestBody.UserId,
+    jsonDataCount: Array.isArray(requestBody.JsonData)
+      ? requestBody.JsonData.length
+      : Object.keys(requestBody.JsonData).length,
+    sessionId: requestBody.sessionId || '',
+    body: requestBody,
   });
 
+  let response: Response;
+  try {
+    response = await fetch(requestUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(requestBody),
+    });
+  } catch (error) {
+    console.error('[IR SDK][Store Data] API network error', {
+      url: requestUrl,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
+
   const responseText = await response.text();
+  console.info('[IR SDK][Store Data] API HTTP response', {
+    url: requestUrl,
+    httpStatus: response.status,
+    ok: response.ok,
+    body: responseText,
+  });
   let responseBody: unknown = null;
   if (responseText) {
     try {

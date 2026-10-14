@@ -42,6 +42,10 @@ import {
 } from '../services/sku';
 import { imageProcessing } from '../native/ImageProcessing';
 import { durableFiles } from '../native/DurableFiles';
+import {
+  identifySkus,
+  type SkuIdentificationOptions,
+} from '../services/skuIdentification';
 
 export type IRSessionOptions = SessionUploadOptions;
 
@@ -150,6 +154,9 @@ export const IRLogin = {
   getAuthSession: getSDKAuthSession,
   getLastSessionBatchId() {
     return lastCompletedBatchId;
+  },
+  identifySkus(sessionId: string, options: SkuIdentificationOptions = {}) {
+    return identifySkus(sessionId, options);
   },
   getBatchIdForImages,
   async clearAuth() {

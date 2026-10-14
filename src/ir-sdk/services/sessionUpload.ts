@@ -38,7 +38,10 @@ export type SessionUploadOptions = {
   app_id: string;
   category_id: string;
   category_name: string;
+  sub_category?: string;
   shelf_type: string;
+  /** JSON string containing the host SKU facing values for this capture session. */
+  facing_count?: string;
   /** Return durable local image URIs without starting the session upload API. */
   skip_session_upload?: boolean;
   /** Enables multi-image panorama guidance/stitching for the host application. Defaults to true. */
@@ -205,13 +208,20 @@ async function removeJob(id: string) {
 }
 
 async function parseJsonResponse<T>(response: Response, operation: string) {
+  const responseBody = await response.text();
   if (!response.ok) {
-    const responseBody = await response.text();
     throw new Error(
       `${operation} failed with HTTP ${response.status}${responseBody ? `: ${responseBody}` : '.'}`
     );
   }
-  return (await response.json()) as T;
+  try {
+    return JSON.parse(responseBody) as T;
+  } catch {
+    const preview = responseBody.trim().slice(0, 160);
+    throw new Error(
+      `${operation} returned a non-JSON response (HTTP ${response.status})${preview ? `: ${preview}` : '.'}`
+    );
+  }
 }
 
 export type SessionImageUrls = string[] & {
@@ -310,34 +320,55 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
     const authSession = await getSDKAuthSession();
     const accessToken = await getSDKAccessToken();
     if (!authSession) throw new Error('IR SDK is not initialized.');
-    const confirmResponse = await fetch(
-      `${authSession.apiBaseUrl}/uploads/confirm`,
-      {
+    const confirmUrl = `${authSession.apiBaseUrl}/uploads/confirm`;
+    const confirmBody = {
+      batch_id: batch.batch_id,
+      facing_count: job.options.facing_count || '[]',
+      metadata: job.options.metadata,
+      app_version: job.options.app_version,
+      image_count: String(job.images.length),
+      user_id: authSession?.appUserId || job.options.user_id,
+      store_id: job.options.store_id,
+      project_id: authSession?.projectId || job.options.project_id,
+      app_id: job.options.app_id,
+      category_id: job.options.category_id,
+      category_name: job.options.category_name,
+      sub_category: job.options.sub_category,
+      shelf_type: job.options.shelf_type,
+      images_list: batch.uploads.map(({ object_key }) => ({ object_key })),
+    };
+    console.info('[IR SDK][Session Upload] Confirm API request', {
+      url: confirmUrl,
+      method: 'POST',
+      body: confirmBody,
+    });
+    let confirmResponse: Response;
+    try {
+      confirmResponse = await fetch(confirmUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${accessToken}`,
         },
-        body: JSON.stringify({
-          batch_id: batch.batch_id,
-          metadata: job.options.metadata,
-          app_version: job.options.app_version,
-          image_count: String(job.images.length),
-          user_id: authSession?.appUserId || job.options.user_id,
-          store_id: job.options.store_id,
-          project_id: authSession?.projectId || job.options.project_id,
-          app_id: job.options.app_id,
-          category_id: job.options.category_id,
-          category_name: job.options.category_name,
-          shelf_type: job.options.shelf_type,
-          images_list: batch.uploads.map(({ object_key }) => ({ object_key })),
-        }),
-      }
-    );
+        body: JSON.stringify(confirmBody),
+      });
+    } catch (error) {
+      console.error('[IR SDK][Session Upload] Confirm API network error', {
+        url: confirmUrl,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+    const confirmResponseBody = await confirmResponse.text();
+    console.info('[IR SDK][Session Upload] Confirm API response', {
+      url: confirmUrl,
+      httpStatus: confirmResponse.status,
+      ok: confirmResponse.ok,
+      body: confirmResponseBody,
+    });
     if (!confirmResponse.ok) {
-      const responseBody = await confirmResponse.text();
       throw new Error(
-        `Confirming upload failed with HTTP ${confirmResponse.status}${responseBody ? `: ${responseBody}` : '.'}`
+        `Confirming upload failed with HTTP ${confirmResponse.status}${confirmResponseBody ? `: ${confirmResponseBody}` : '.'}`
       );
     }
 

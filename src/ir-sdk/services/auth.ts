@@ -33,7 +33,16 @@ type AuthResponse = {
 let currentSession: SDKAuthSession | undefined;
 
 async function parseAuthResponse(response: Response) {
-  const body = (await response.json()) as AuthResponse;
+  const responseText = await response.text();
+  let body: AuthResponse;
+  try {
+    body = JSON.parse(responseText) as AuthResponse;
+  } catch {
+    const preview = responseText.trim().slice(0, 160);
+    throw new Error(
+      `SDK authentication returned a non-JSON response (HTTP ${response.status})${preview ? `: ${preview}` : '.'}`
+    );
+  }
   if (!response.ok || !body.success) {
     throw new Error(
       body.message ||

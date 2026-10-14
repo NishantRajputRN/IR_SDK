@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Matrix
+import androidx.exifinterface.media.ExifInterface
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.Promise
@@ -14,6 +16,53 @@ import java.io.FileOutputStream
 
 class IrSdkModule(reactContext: ReactApplicationContext) :
   NativeIrSdkSpec(reactContext) {
+
+  /**
+   * Vision Camera may store the sensor pixels unrotated and describe the
+   * intended display rotation in EXIF. BitmapFactory ignores that metadata.
+   * Normalize it before processing because a newly encoded crop no longer
+   * carries the source EXIF orientation.
+   */
+  private fun decodeOrientedBitmap(path: String): Bitmap {
+    val source = BitmapFactory.decodeFile(path)
+      ?: throw IllegalArgumentException("Unable to decode image")
+    val orientation = try {
+      ExifInterface(path).getAttributeInt(
+        ExifInterface.TAG_ORIENTATION,
+        ExifInterface.ORIENTATION_NORMAL
+      )
+    } catch (_: Exception) {
+      ExifInterface.ORIENTATION_NORMAL
+    }
+    val matrix = Matrix()
+    when (orientation) {
+      ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+      ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+      ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+      ExifInterface.ORIENTATION_TRANSPOSE -> {
+        matrix.setRotate(90f)
+        matrix.postScale(-1f, 1f)
+      }
+      ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+      ExifInterface.ORIENTATION_TRANSVERSE -> {
+        matrix.setRotate(-90f)
+        matrix.postScale(-1f, 1f)
+      }
+      ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+      else -> return source
+    }
+    val normalized = Bitmap.createBitmap(
+      source,
+      0,
+      0,
+      source.width,
+      source.height,
+      matrix,
+      true
+    )
+    if (normalized !== source) source.recycle()
+    return normalized
+  }
 
   override fun multiply(a: Double, b: Double): Double {
     return a * b
@@ -214,8 +263,7 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     promise: Promise
   ) {
     try {
-      val source = BitmapFactory.decodeFile(uri.removePrefix("file://"))
-        ?: throw IllegalArgumentException("Unable to decode image for cropping")
+      val source = decodeOrientedBitmap(uri.removePrefix("file://"))
       val left = (x.coerceIn(0.0, 1.0) * source.width).toInt()
       val top = (y.coerceIn(0.0, 1.0) * source.height).toInt()
       val cropWidth = (width.coerceIn(0.01, 1.0) * source.width).toInt()
