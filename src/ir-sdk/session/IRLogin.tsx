@@ -12,6 +12,8 @@ import type { AuditResult } from '../context/AuditContext';
 import { AuditSDK } from '../components/AuditSDK';
 import {
   uploadSessionImages,
+  uploadCompetitorImages,
+  retryPendingCompetitorUploads,
   getPendingSessionUploads,
   getSessionUploadImageStatuses,
   getBatchIdForImages,
@@ -20,6 +22,7 @@ import {
   type SessionUploadOptions,
   type SessionImageUrls,
 } from '../services/sessionUpload';
+import { BarcodeScannerScreen } from '../screens/BarcodeScannerScreen';
 import {
   saveStoreData,
   type SaveStoreDataOptions,
@@ -233,7 +236,13 @@ export const IRLogin = {
         : {}),
     });
   },
-  retryPendingUploads: retryPendingSessionUploads,
+  async retryPendingUploads() {
+    await Promise.all([
+      retryPendingSessionUploads(),
+      retryPendingCompetitorUploads(),
+      retryPendingSkuRegistrations(),
+    ]);
+  },
   getPendingUploads: getPendingSessionUploads,
   async getUploadImageStatuses() {
     const [sessionImages, skuTrainingImages] = await Promise.all([
@@ -272,6 +281,7 @@ export function IRSessionHost() {
   const capturedImages = useRef<AuditResult[]>([]);
   const hasCapturedImage = useRef(false);
   const [showCloseConfirmation, setShowCloseConfirmation] = useState(false);
+  const [competitorGtin, setCompetitorGtin] = useState('');
   const [session, setSession] = useState<ActiveSession | undefined>(() =>
     pendingSession
       ? { id: pendingSession.id, options: pendingSession.options }
@@ -281,6 +291,7 @@ export function IRSessionHost() {
   useEffect(() => {
     const retryUploads = () => {
       retryPendingSessionUploads().catch(() => undefined);
+      retryPendingCompetitorUploads().catch(() => undefined);
       retryPendingSkuRegistrations().catch(() => undefined);
     };
     listeners.add(setSession);
@@ -306,6 +317,7 @@ export function IRSessionHost() {
   useEffect(() => {
     capturedImages.current = [];
     hasCapturedImage.current = false;
+    setCompetitorGtin('');
     setShowCloseConfirmation(false);
   }, [session?.id]);
 
@@ -347,6 +359,15 @@ export function IRSessionHost() {
       finishSession(localImageUrls);
       return;
     }
+    if (session.options.competitor_mode) {
+      const result = await uploadCompetitorImages(
+        capturedImages.current,
+        session.options,
+        competitorGtin
+      );
+      finishSession(result);
+      return;
+    }
     const uploadedImageUrls = await uploadSessionImages(
       capturedImages.current,
       session.options
@@ -380,7 +401,12 @@ export function IRSessionHost() {
       onRequestClose={requestCloseSession}
     >
       <View style={styles.fullScreenModal}>
-        {session && (
+        {session?.options.competitor_mode && !competitorGtin ? (
+          <BarcodeScannerScreen
+            onScanned={setCompetitorGtin}
+            onClose={requestCloseSession}
+          />
+        ) : session ? (
           <AuditSDK
             key={session.id}
             metadata={{
@@ -401,7 +427,7 @@ export function IRSessionHost() {
             onFinish={finish}
             onClose={requestCloseSession}
           />
-        )}
+        ) : null}
         {showCloseConfirmation && (
           <View style={styles.confirmationOverlay}>
             <Pressable

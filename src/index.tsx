@@ -12,6 +12,8 @@ export {
   ReviewScreen,
   uploadQueue,
   uploadSessionImages,
+  uploadCompetitorImages,
+  retryPendingCompetitorUploads,
   getPendingSessionUploads,
   retryPendingSessionUploads,
   saveStoreData,

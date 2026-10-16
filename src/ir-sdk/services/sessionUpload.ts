@@ -8,6 +8,8 @@ const SESSION_QUEUE_KEY = '@ir-sdk/session-upload-queue-v1';
 const SESSION_UPLOAD_HISTORY_KEY = '@ir-sdk/session-upload-history-v1';
 const SESSION_ORIENTATION_KEY = '@ir-sdk/session-orientations-v1';
 const SESSION_BATCH_MAP_KEY = '@ir-sdk/session-batch-map-v1';
+const COMPETITOR_QUEUE_KEY = '@ir-sdk/competitor-upload-queue-v1';
+const COMPETITOR_HISTORY_KEY = '@ir-sdk/competitor-upload-history-v1';
 const PRESIGNED_URL_MAX_AGE_MS = 23 * 60 * 60 * 1000;
 
 type UploadTarget = {
@@ -54,6 +56,10 @@ export type SessionUploadOptions = {
   batch_id?: string;
   /** Orientation restored from the original capture session. */
   capture_orientation?: CaptureOrientation;
+  /** Scan a GTIN before capture and submit images to the competitor endpoint. */
+  competitor_mode?: boolean;
+  /** Optional override for the competitor result endpoint. */
+  competitor_upload_url?: string;
 };
 
 type StoredSessionOrientations = Record<string, CaptureOrientation>;
@@ -139,6 +145,8 @@ export type SessionUploadImageStatus = {
   batchId?: string;
   createdAt: string;
   lastError?: string;
+  source?: 'session' | 'sku-training' | 'competitor';
+  gtin?: string;
 };
 
 type StoredSessionUpload = PendingSessionUpload & {
@@ -227,6 +235,12 @@ async function parseJsonResponse<T>(response: Response, operation: string) {
 export type SessionImageUrls = string[] & {
   batchId?: string;
   batch_id?: string;
+  gtin?: string;
+  sessionId?: string;
+  session_id?: string;
+  imageNames?: string[];
+  queued?: boolean;
+  uploadStatus?: 'pending' | 'uploaded';
 };
 
 const sessionResult = (urls: string[], batchId?: string): SessionImageUrls => {
@@ -237,6 +251,300 @@ const sessionResult = (urls: string[], batchId?: string): SessionImageUrls => {
   }
   return result;
 };
+
+type CompetitorUploadResponse = {
+  success: boolean;
+  session_id: string;
+  image: string;
+  gtin: string;
+};
+
+type StoredCompetitorUpload = {
+  id: string;
+  images: AuditResult[];
+  options: SessionUploadOptions;
+  gtin: string;
+  attempts: number;
+  createdAt: string;
+  lastError?: string;
+};
+
+let competitorQueueProcessing: Promise<void> | undefined;
+const activeCompetitorJobIds = new Set<string>();
+
+async function readCompetitorQueue(): Promise<StoredCompetitorUpload[]> {
+  try {
+    const stored = await AsyncStorage.getItem(COMPETITOR_QUEUE_KEY);
+    return stored ? (JSON.parse(stored) as StoredCompetitorUpload[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+const saveCompetitorQueue = (jobs: StoredCompetitorUpload[]) =>
+  AsyncStorage.setItem(COMPETITOR_QUEUE_KEY, JSON.stringify(jobs));
+
+async function readCompetitorHistory(): Promise<SessionUploadImageStatus[]> {
+  try {
+    const stored = await AsyncStorage.getItem(COMPETITOR_HISTORY_KEY);
+    return stored ? (JSON.parse(stored) as SessionUploadImageStatus[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveCompetitorHistory(
+  job: StoredCompetitorUpload,
+  batchId: string
+) {
+  const current = await readCompetitorHistory();
+  const completed = job.images.map(({ imageUri }, index) => ({
+    id: `competitor-${job.id}-${index}`,
+    jobId: job.id,
+    imageUri,
+    status: 'uploaded' as const,
+    batchId,
+    createdAt: job.createdAt,
+    source: 'competitor' as const,
+    gtin: job.gtin,
+  }));
+  const completedIds = new Set(completed.map(({ id }) => id));
+  await AsyncStorage.setItem(
+    COMPETITOR_HISTORY_KEY,
+    JSON.stringify(
+      [...completed, ...current.filter(({ id }) => !completedIds.has(id))]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 200)
+    )
+  );
+}
+
+async function updateCompetitorJob(job: StoredCompetitorUpload) {
+  const jobs = await readCompetitorQueue();
+  await saveCompetitorQueue(
+    jobs.some(({ id }) => id === job.id)
+      ? jobs.map((item) => (item.id === job.id ? job : item))
+      : [...jobs, job]
+  );
+}
+
+async function removeCompetitorJob(id: string) {
+  await saveCompetitorQueue(
+    (await readCompetitorQueue()).filter((job) => job.id !== id)
+  );
+}
+
+async function processCompetitorJob(
+  job: StoredCompetitorUpload
+): Promise<SessionImageUrls> {
+  activeCompetitorJobIds.add(job.id);
+  try {
+    job.attempts += 1;
+    job.lastError = undefined;
+    await updateCompetitorJob(job);
+    const authSession = await getSDKAuthSession();
+    if (!authSession) throw new Error('IR SDK is not initialized.');
+    const accessToken = await getSDKAccessToken();
+    const startUrl = `${authSession.apiBaseUrl}/uploads/StartUpload`;
+    const batchId = String(job.options.batch_id || '').trim();
+    if (!batchId) {
+      throw new Error('Competitor upload batch ID is missing.');
+    }
+    // StartIRSession creates this UUID before the barcode/camera flow starts.
+    // The live StartUpload contract requires it even for a new competitor job.
+    const startBody = {
+      batch_id: batchId,
+      image_count: job.images.length,
+    };
+    console.info('[IR SDK][Competitor] Presign request', {
+      url: startUrl,
+      gtin: job.gtin,
+      attempt: job.attempts,
+      body: startBody,
+      authorization: accessToken
+        ? __DEV__
+          ? `Bearer ${accessToken}`
+          : 'Bearer [redacted]'
+        : 'Missing',
+      accessTokenLength: accessToken.length,
+    });
+    const startResponse = await fetch(startUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(startBody),
+    });
+    const batch = await parseJsonResponse<StartUploadResponse>(
+      startResponse,
+      'Starting competitor upload'
+    );
+    if (
+      !batch.batch_id ||
+      batch.batch_id !== batchId ||
+      batch.uploads?.length !== job.images.length
+    ) {
+      throw new Error('StartUpload returned an invalid competitor upload batch.');
+    }
+
+    await Promise.all(
+      batch.uploads.map(async (target, index) => {
+        const image = job.images[index];
+        if (!image) throw new Error(`Local image ${index + 1} is missing.`);
+        const localResponse = await fetch(image.imageUri);
+        if (!localResponse.ok) throw new Error(`Unable to read image ${index + 1}.`);
+        const uploadResponse = await fetch(target.upload_url, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'image/jpeg' },
+          body: await localResponse.blob(),
+        });
+        if (!uploadResponse.ok) {
+          throw new Error(`Uploading image ${index + 1} failed with HTTP ${uploadResponse.status}.`);
+        }
+      })
+    );
+
+    const imageNames = batch.uploads.map(({ object_key }) =>
+      String(object_key).split('/').pop() || String(object_key)
+    );
+    const competitorUrl =
+      job.options.competitor_upload_url ||
+      'https://shelfassure.parinaam.in/competitor/uploadCompetitorImage';
+    const competitorBody = {
+      session_id: batch.batch_id,
+      gtin: job.gtin,
+      image: `[${imageNames.join(',')}]`,
+    };
+    console.info('[IR SDK][Competitor] API request', {
+      url: competitorUrl,
+      method: 'POST',
+      body: competitorBody,
+    });
+    let competitorResponse: Response;
+    try {
+      competitorResponse = await fetch(competitorUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(competitorBody),
+      });
+    } catch (error) {
+      console.error('[IR SDK][Competitor] API network error', {
+        url: competitorUrl,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+    const competitorResponseBody = await competitorResponse.text();
+    console.info('[IR SDK][Competitor] API HTTP response', {
+      url: competitorUrl,
+      httpStatus: competitorResponse.status,
+      ok: competitorResponse.ok,
+      body: competitorResponseBody,
+    });
+    if (!competitorResponse.ok) {
+      throw new Error(
+        `Registering competitor images failed with HTTP ${competitorResponse.status}${
+          competitorResponseBody ? `: ${competitorResponseBody}` : '.'
+        }`
+      );
+    }
+    let competitorResult: CompetitorUploadResponse;
+    try {
+      competitorResult = JSON.parse(
+        competitorResponseBody
+      ) as CompetitorUploadResponse;
+    } catch {
+      throw new Error(
+        `Competitor image API returned a non-JSON response: ${competitorResponseBody
+          .trim()
+          .slice(0, 160)}`
+      );
+    }
+    if (!competitorResult.success || !competitorResult.session_id) {
+      throw new Error('Competitor image API returned an invalid response.');
+    }
+    console.info('[IR SDK][Competitor] API response', competitorResult);
+    await saveCompetitorHistory(job, batch.batch_id);
+    await removeCompetitorJob(job.id);
+
+    const result = sessionResult(
+      job.images.map(({ imageUri }) => imageUri),
+      batch.batch_id
+    );
+    result.gtin = competitorResult.gtin || job.gtin;
+    result.sessionId = competitorResult.session_id;
+    result.session_id = competitorResult.session_id;
+    result.imageNames = imageNames;
+    result.queued = false;
+    result.uploadStatus = 'uploaded';
+    return result;
+  } finally {
+    activeCompetitorJobIds.delete(job.id);
+  }
+}
+
+/** Upload competitor photos through presigned URLs, then register their GTIN. */
+export async function uploadCompetitorImages(
+  images: AuditResult[],
+  options: SessionUploadOptions,
+  gtin: string
+): Promise<SessionImageUrls> {
+  if (images.length === 0) return [];
+  const normalizedGtin = String(gtin || '').trim();
+  if (!normalizedGtin) throw new Error('Scan a valid product barcode first.');
+
+  const persistentImages = await Promise.all(
+    images.map(async (image) => ({
+      ...image,
+      imageUri: await durableFiles.persist(image.imageUri),
+    }))
+  );
+  const job: StoredCompetitorUpload = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    images: persistentImages,
+    options,
+    gtin: normalizedGtin,
+    attempts: 0,
+    createdAt: new Date().toISOString(),
+  };
+  await updateCompetitorJob(job);
+  try {
+    return await processCompetitorJob(job);
+  } catch (error) {
+    job.lastError = error instanceof Error ? error.message : String(error);
+    await updateCompetitorJob(job);
+    console.warn('[IR SDK][Competitor] Saved for offline retry', {
+      id: job.id,
+      gtin: job.gtin,
+      error: job.lastError,
+    });
+    const result = sessionResult(job.images.map(({ imageUri }) => imageUri));
+    result.gtin = job.gtin;
+    result.queued = true;
+    result.uploadStatus = 'pending';
+    return result;
+  }
+}
+
+/** Retry durable competitor uploads when connectivity returns. */
+export async function retryPendingCompetitorUploads(): Promise<void> {
+  if (competitorQueueProcessing) return competitorQueueProcessing;
+  competitorQueueProcessing = (async () => {
+    for (const job of await readCompetitorQueue()) {
+      if (activeCompetitorJobIds.has(job.id)) continue;
+      try {
+        await processCompetitorJob(job);
+      } catch (error) {
+        job.lastError = error instanceof Error ? error.message : String(error);
+        await updateCompetitorJob(job);
+      }
+    }
+  })().finally(() => {
+    competitorQueueProcessing = undefined;
+  });
+  return competitorQueueProcessing;
+}
 
 async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   const authSession = await getSDKAuthSession();
@@ -480,7 +788,12 @@ export async function getPendingSessionUploads(): Promise<
 export async function getSessionUploadImageStatuses(): Promise<
   SessionUploadImageStatus[]
 > {
-  const [jobs, history] = await Promise.all([readQueue(), readUploadHistory()]);
+  const [jobs, history, competitorJobs, competitorHistory] = await Promise.all([
+    readQueue(),
+    readUploadHistory(),
+    readCompetitorQueue(),
+    readCompetitorHistory(),
+  ]);
   const pending = jobs.flatMap((job) =>
     job.images.map(({ imageUri }, index) => ({
       id: `${job.id}-${index}`,
@@ -490,10 +803,32 @@ export async function getSessionUploadImageStatuses(): Promise<
       batchId: job.batch?.batch_id || job.options.batch_id,
       createdAt: job.createdAt,
       lastError: job.lastError,
+      source: 'session' as const,
     }))
   );
-  const pendingIds = new Set(pending.map(({ id }) => id));
-  return [...pending, ...history.filter(({ id }) => !pendingIds.has(id))].sort(
+  const competitorPending = competitorJobs.flatMap((job) =>
+    job.images.map(({ imageUri }, index) => ({
+      id: `competitor-${job.id}-${index}`,
+      jobId: job.id,
+      imageUri,
+      // Competitor jobs remain retryable while queued, including when the last
+      // attempt failed because the device was offline.
+      status: 'pending' as const,
+      createdAt: job.createdAt,
+      lastError: job.lastError,
+      source: 'competitor' as const,
+      gtin: job.gtin,
+    }))
+  );
+  const pendingIds = new Set(
+    [...pending, ...competitorPending].map(({ id }) => id)
+  );
+  return [
+    ...pending,
+    ...competitorPending,
+    ...history.filter(({ id }) => !pendingIds.has(id)),
+    ...competitorHistory.filter(({ id }) => !pendingIds.has(id)),
+  ].sort(
     (a, b) => b.createdAt.localeCompare(a.createdAt)
   );
 }

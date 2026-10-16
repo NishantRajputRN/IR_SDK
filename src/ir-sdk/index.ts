@@ -14,6 +14,8 @@ export {
   getBatchIdForImages,
   retryPendingSessionUploads,
   uploadSessionImages,
+  uploadCompetitorImages,
+  retryPendingCompetitorUploads,
 } from './services/sessionUpload';
 export { saveStoreData } from './services/storeData';
 export { identifySkus } from './services/skuIdentification';
