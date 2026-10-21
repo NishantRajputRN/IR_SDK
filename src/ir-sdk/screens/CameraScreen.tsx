@@ -105,6 +105,12 @@ export function CameraScreen() {
 
   const device = devices.find((item) => item.position === 'back') ?? devices[0];
   const format = useCameraFormat(device, [{ photoResolution: 'max' }]);
+  // Bright shelf strips/signage can make the camera meter for highlights and
+  // leave the products noticeably underexposed. A small positive bias keeps
+  // shelf detail visible without resizing or recompressing the captured JPEG.
+  const shelfExposure = device
+    ? Math.min(device.maxExposure, Math.max(device.minExposure, 0.7))
+    : 0;
   const hasRequestedCamera = devices.some((item) => item.position === 'back');
   const canUseFlash = Boolean(
     device && device.position === 'back' && (device.hasFlash || device.hasTorch)
@@ -248,6 +254,7 @@ export function CameraScreen() {
           setCameraReady(true);
         }}
         torch={canUseFlash && device.hasTorch && flash === 'on' ? 'on' : 'off'}
+        exposure={shelfExposure}
         // Balanced keeps the selected max-resolution format while avoiding the
         // slower vendor post-processing path used by the `quality` preference.
         photoQualityBalance="balanced"

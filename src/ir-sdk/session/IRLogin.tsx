@@ -49,6 +49,7 @@ import {
   identifySkus,
   type SkuIdentificationOptions,
 } from '../services/skuIdentification';
+import { downloadCompetitorGtinList } from '../services/competitorGtin';
 
 export type IRSessionOptions = SessionUploadOptions;
 
@@ -265,6 +266,9 @@ export const IRLogin = {
   getCachedSkus() {
     return getCachedSkus();
   },
+  downloadCompetitorGtinList(requestUrl?: string) {
+    return downloadCompetitorGtinList(requestUrl);
+  },
   registerSku(payload: RegisterSkuPayload, options?: SkuApiOptions) {
     return registerSku(payload, options);
   },
@@ -282,6 +286,7 @@ export function IRSessionHost() {
   const hasCapturedImage = useRef(false);
   const [showCloseConfirmation, setShowCloseConfirmation] = useState(false);
   const [competitorGtin, setCompetitorGtin] = useState('');
+  const [competitorExistingGtin, setCompetitorExistingGtin] = useState(false);
   const [session, setSession] = useState<ActiveSession | undefined>(() =>
     pendingSession
       ? { id: pendingSession.id, options: pendingSession.options }
@@ -318,6 +323,7 @@ export function IRSessionHost() {
     capturedImages.current = [];
     hasCapturedImage.current = false;
     setCompetitorGtin('');
+    setCompetitorExistingGtin(false);
     setShowCloseConfirmation(false);
   }, [session?.id]);
 
@@ -362,7 +368,7 @@ export function IRSessionHost() {
     if (session.options.competitor_mode) {
       const result = await uploadCompetitorImages(
         capturedImages.current,
-        session.options,
+        { ...session.options, competitor_existing_gtin: competitorExistingGtin },
         competitorGtin
       );
       finishSession(result);
@@ -403,8 +409,12 @@ export function IRSessionHost() {
       <View style={styles.fullScreenModal}>
         {session?.options.competitor_mode && !competitorGtin ? (
           <BarcodeScannerScreen
-            onScanned={setCompetitorGtin}
+            onScanned={(gtin, existing) => {
+              setCompetitorExistingGtin(Boolean(existing));
+              setCompetitorGtin(gtin);
+            }}
             onClose={requestCloseSession}
+            gtinListUrl={session.options.competitor_gtin_list_url}
           />
         ) : session ? (
           <AuditSDK

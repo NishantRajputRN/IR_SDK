@@ -10,6 +10,8 @@ const SESSION_ORIENTATION_KEY = '@ir-sdk/session-orientations-v1';
 const SESSION_BATCH_MAP_KEY = '@ir-sdk/session-batch-map-v1';
 const COMPETITOR_QUEUE_KEY = '@ir-sdk/competitor-upload-queue-v1';
 const COMPETITOR_HISTORY_KEY = '@ir-sdk/competitor-upload-history-v1';
+const COMPETITOR_REGISTER_URL =
+  'https://shelfassure.parinaam.in/annotationapi/v1/register_sku';
 const PRESIGNED_URL_MAX_AGE_MS = 23 * 60 * 60 * 1000;
 
 type UploadTarget = {
@@ -56,10 +58,12 @@ export type SessionUploadOptions = {
   batch_id?: string;
   /** Orientation restored from the original capture session. */
   capture_orientation?: CaptureOrientation;
-  /** Scan a GTIN before capture and submit images to the competitor endpoint. */
+  /** Scan a GTIN before capturing competitor product images. */
   competitor_mode?: boolean;
-  /** Optional override for the competitor result endpoint. */
-  competitor_upload_url?: string;
+  /** Existing GTINs only need their newly captured images registered. */
+  competitor_existing_gtin?: boolean;
+  /** Optional override for the API used to reject already registered GTINs. */
+  competitor_gtin_list_url?: string;
 };
 
 type StoredSessionOrientations = Record<string, CaptureOrientation>;
@@ -147,6 +151,14 @@ export type SessionUploadImageStatus = {
   lastError?: string;
   source?: 'session' | 'sku-training' | 'competitor';
   gtin?: string;
+  productDetails?: {
+    productName?: string;
+    skuId?: string;
+    categoryId?: string;
+    subcategoryId?: string;
+    brandId?: string;
+    subBrandId?: string;
+  };
 };
 
 type StoredSessionUpload = PendingSessionUpload & {
@@ -240,7 +252,8 @@ export type SessionImageUrls = string[] & {
   session_id?: string;
   imageNames?: string[];
   queued?: boolean;
-  uploadStatus?: 'pending' | 'uploaded';
+  uploadStatus?: 'pending' | 'uploaded' | 'captured';
+  existingGtin?: boolean;
 };
 
 const sessionResult = (urls: string[], batchId?: string): SessionImageUrls => {
@@ -252,18 +265,12 @@ const sessionResult = (urls: string[], batchId?: string): SessionImageUrls => {
   return result;
 };
 
-type CompetitorUploadResponse = {
-  success: boolean;
-  session_id: string;
-  image: string;
-  gtin: string;
-};
-
 type StoredCompetitorUpload = {
   id: string;
   images: AuditResult[];
   options: SessionUploadOptions;
   gtin: string;
+  existingGtin?: boolean;
   attempts: number;
   createdAt: string;
   lastError?: string;
@@ -293,26 +300,26 @@ async function readCompetitorHistory(): Promise<SessionUploadImageStatus[]> {
   }
 }
 
-async function saveCompetitorHistory(
+async function saveCompetitorUploadedHistory(
   job: StoredCompetitorUpload,
-  batchId: string
+  productDetails?: SessionUploadImageStatus['productDetails']
 ) {
-  const current = await readCompetitorHistory();
-  const completed = job.images.map(({ imageUri }, index) => ({
+  const history = await readCompetitorHistory();
+  const uploaded = job.images.map(({ imageUri }, index) => ({
     id: `competitor-${job.id}-${index}`,
     jobId: job.id,
     imageUri,
     status: 'uploaded' as const,
-    batchId,
     createdAt: job.createdAt,
     source: 'competitor' as const,
     gtin: job.gtin,
+    productDetails,
   }));
-  const completedIds = new Set(completed.map(({ id }) => id));
+  const uploadedIds = new Set(uploaded.map(({ id }) => id));
   await AsyncStorage.setItem(
     COMPETITOR_HISTORY_KEY,
     JSON.stringify(
-      [...completed, ...current.filter(({ id }) => !completedIds.has(id))]
+      [...uploaded, ...history.filter(({ id }) => !uploadedIds.has(id))]
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 200)
     )
@@ -341,150 +348,92 @@ async function processCompetitorJob(
   try {
     job.attempts += 1;
     job.lastError = undefined;
-    await updateCompetitorJob(job);
-    const authSession = await getSDKAuthSession();
-    if (!authSession) throw new Error('IR SDK is not initialized.');
-    const accessToken = await getSDKAccessToken();
-    const startUrl = `${authSession.apiBaseUrl}/uploads/StartUpload`;
     const batchId = String(job.options.batch_id || '').trim();
-    if (!batchId) {
-      throw new Error('Competitor upload batch ID is missing.');
-    }
-    // StartIRSession creates this UUID before the barcode/camera flow starts.
-    // The live StartUpload contract requires it even for a new competitor job.
-    const startBody = {
-      batch_id: batchId,
-      image_count: job.images.length,
-    };
-    console.info('[IR SDK][Competitor] Presign request', {
-      url: startUrl,
-      gtin: job.gtin,
-      attempt: job.attempts,
-      body: startBody,
-      authorization: accessToken
-        ? __DEV__
-          ? `Bearer ${accessToken}`
-          : 'Bearer [redacted]'
-        : 'Missing',
-      accessTokenLength: accessToken.length,
-    });
-    const startResponse = await fetch(startUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify(startBody),
-    });
-    const batch = await parseJsonResponse<StartUploadResponse>(
-      startResponse,
-      'Starting competitor upload'
-    );
-    if (
-      !batch.batch_id ||
-      batch.batch_id !== batchId ||
-      batch.uploads?.length !== job.images.length
-    ) {
-      throw new Error('StartUpload returned an invalid competitor upload batch.');
-    }
-
-    await Promise.all(
-      batch.uploads.map(async (target, index) => {
-        const image = job.images[index];
-        if (!image) throw new Error(`Local image ${index + 1} is missing.`);
-        const localResponse = await fetch(image.imageUri);
-        if (!localResponse.ok) throw new Error(`Unable to read image ${index + 1}.`);
-        const uploadResponse = await fetch(target.upload_url, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'image/jpeg' },
-          body: await localResponse.blob(),
-        });
-        if (!uploadResponse.ok) {
-          throw new Error(`Uploading image ${index + 1} failed with HTTP ${uploadResponse.status}.`);
-        }
-      })
-    );
-
-    const imageNames = batch.uploads.map(({ object_key }) =>
-      String(object_key).split('/').pop() || String(object_key)
-    );
-    const competitorUrl =
-      job.options.competitor_upload_url ||
-      'https://shelfassure.parinaam.in/competitor/uploadCompetitorImage';
-    const competitorBody = {
-      session_id: batch.batch_id,
-      gtin: job.gtin,
-      image: `[${imageNames.join(',')}]`,
-    };
-    console.info('[IR SDK][Competitor] API request', {
-      url: competitorUrl,
-      method: 'POST',
-      body: competitorBody,
-    });
-    let competitorResponse: Response;
-    try {
-      competitorResponse = await fetch(competitorUrl, {
+    if (job.existingGtin) {
+      let productDetails: SessionUploadImageStatus['productDetails'];
+      const formData = new FormData();
+      formData.append('gtin', job.gtin);
+      formData.append('variant', '');
+      job.images.forEach(({ imageUri }, index) => {
+        formData.append('images', {
+          uri: imageUri,
+          name: String(imageUri).split('/').pop() || `competitor-${index + 1}.jpg`,
+          type: 'image/jpeg',
+        } as never);
+      });
+      console.info('[IR SDK][Competitor Existing GTIN] register_sku request', {
+        url: COMPETITOR_REGISTER_URL,
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(competitorBody),
+        gtin: job.gtin,
+        variant: '',
+        imageCount: job.images.length,
+        images: job.images.map(({ imageUri }) => ({
+          uri: imageUri,
+          name: String(imageUri).split('/').pop(),
+          type: 'image/jpeg',
+        })),
+        attempt: job.attempts,
       });
-    } catch (error) {
-      console.error('[IR SDK][Competitor] API network error', {
-        url: competitorUrl,
-        error: error instanceof Error ? error.message : String(error),
+      const response = await fetch(COMPETITOR_REGISTER_URL, { method: 'POST', body: formData });
+      const responseBody = await response.text();
+      console.info('[IR SDK][Competitor Existing GTIN] register_sku response', {
+        url: COMPETITOR_REGISTER_URL,
+        gtin: job.gtin,
+        httpStatus: response.status,
+        ok: response.ok,
+        body: responseBody,
       });
-      throw error;
+      if (!response.ok) {
+        throw new Error(`Registering existing GTIN images failed with HTTP ${response.status}${responseBody ? `: ${responseBody}` : '.'}`);
+      }
+      if (responseBody) {
+        try {
+          const parsed = JSON.parse(responseBody) as {
+            success?: boolean;
+            message?: string;
+            sku_id?: string | number;
+            product_slug?: string;
+            resolved_hierarchy?: {
+              category_id?: string | number;
+              subcategory_id?: string | number;
+              brand_id?: string | number;
+              sub_brand_id?: string | number;
+            };
+          };
+          if (parsed.success === false) throw new Error(parsed.message || 'Existing GTIN image registration failed.');
+          productDetails = {
+            productName: String(parsed.product_slug || ''),
+            skuId: String(parsed.sku_id ?? ''),
+            categoryId: String(parsed.resolved_hierarchy?.category_id ?? ''),
+            subcategoryId: String(parsed.resolved_hierarchy?.subcategory_id ?? ''),
+            brandId: String(parsed.resolved_hierarchy?.brand_id ?? ''),
+            subBrandId: String(parsed.resolved_hierarchy?.sub_brand_id ?? ''),
+          };
+        } catch (error) {
+          if (error instanceof SyntaxError) throw new Error('Existing GTIN image registration returned invalid JSON.');
+          throw error;
+        }
+      }
+      await saveCompetitorUploadedHistory(job, productDetails);
     }
-    const competitorResponseBody = await competitorResponse.text();
-    console.info('[IR SDK][Competitor] API HTTP response', {
-      url: competitorUrl,
-      httpStatus: competitorResponse.status,
-      ok: competitorResponse.ok,
-      body: competitorResponseBody,
-    });
-    if (!competitorResponse.ok) {
-      throw new Error(
-        `Registering competitor images failed with HTTP ${competitorResponse.status}${
-          competitorResponseBody ? `: ${competitorResponseBody}` : '.'
-        }`
-      );
-    }
-    let competitorResult: CompetitorUploadResponse;
-    try {
-      competitorResult = JSON.parse(
-        competitorResponseBody
-      ) as CompetitorUploadResponse;
-    } catch {
-      throw new Error(
-        `Competitor image API returned a non-JSON response: ${competitorResponseBody
-          .trim()
-          .slice(0, 160)}`
-      );
-    }
-    if (!competitorResult.success || !competitorResult.session_id) {
-      throw new Error('Competitor image API returned an invalid response.');
-    }
-    console.info('[IR SDK][Competitor] API response', competitorResult);
-    await saveCompetitorHistory(job, batch.batch_id);
     await removeCompetitorJob(job.id);
-
     const result = sessionResult(
       job.images.map(({ imageUri }) => imageUri),
-      batch.batch_id
+      batchId
     );
-    result.gtin = competitorResult.gtin || job.gtin;
-    result.sessionId = competitorResult.session_id;
-    result.session_id = competitorResult.session_id;
-    result.imageNames = imageNames;
+    result.gtin = job.gtin;
+    result.sessionId = batchId;
+    result.session_id = batchId;
     result.queued = false;
-    result.uploadStatus = 'uploaded';
+    result.uploadStatus = 'captured';
+    result.existingGtin = Boolean(job.existingGtin);
     return result;
   } finally {
     activeCompetitorJobIds.delete(job.id);
   }
 }
 
-/** Upload competitor photos through presigned URLs, then register their GTIN. */
+/** Persist competitor photos locally; register_sku performs the final upload. */
 export async function uploadCompetitorImages(
   images: AuditResult[],
   options: SessionUploadOptions,
@@ -505,11 +454,27 @@ export async function uploadCompetitorImages(
     images: persistentImages,
     options,
     gtin: normalizedGtin,
+    existingGtin: Boolean(options.competitor_existing_gtin),
     attempts: 0,
     createdAt: new Date().toISOString(),
   };
   await updateCompetitorJob(job);
   try {
+    if (job.existingGtin) {
+      void processCompetitorJob(job).catch(async (error) => {
+        job.lastError = error instanceof Error ? error.message : String(error);
+        await updateCompetitorJob(job);
+        console.warn('[IR SDK][Competitor Existing GTIN] Saved for offline retry', {
+          id: job.id, gtin: job.gtin, error: job.lastError,
+        });
+      });
+      const backgroundResult = sessionResult(job.images.map(({ imageUri }) => imageUri));
+      backgroundResult.gtin = job.gtin;
+      backgroundResult.existingGtin = true;
+      backgroundResult.queued = true;
+      backgroundResult.uploadStatus = 'pending';
+      return backgroundResult;
+    }
     return await processCompetitorJob(job);
   } catch (error) {
     job.lastError = error instanceof Error ? error.message : String(error);

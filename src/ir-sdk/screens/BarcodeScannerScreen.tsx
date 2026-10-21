@@ -1,22 +1,52 @@
-import { useRef } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   Camera,
   useCameraDevice,
   useCameraPermission,
   useCodeScanner,
 } from 'react-native-vision-camera';
+import { checkCompetitorGtinExists } from '../services/competitorGtin';
 
 export function BarcodeScannerScreen({
   onScanned,
   onClose,
+  gtinListUrl,
 }: {
-  onScanned: (gtin: string) => void;
+  onScanned: (gtin: string, existing?: boolean) => void;
   onClose: () => void;
+  gtinListUrl?: string;
 }) {
   const device = useCameraDevice('back');
   const { hasPermission, requestPermission } = useCameraPermission();
   const handled = useRef(false);
+  const [checking, setChecking] = useState(false);
+  const [duplicateGtin, setDuplicateGtin] = useState('');
+
+  const validateScannedGtin = async (value: string) => {
+    setChecking(true);
+    try {
+      const result = await checkCompetitorGtinExists(value, gtinListUrl);
+      if (result.exists) {
+        setDuplicateGtin(value);
+        return;
+      }
+      onScanned(value);
+    } catch (error) {
+      console.error('[IR SDK][Competitor GTIN] Validation failed', error);
+      handled.current = false;
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const scanAnotherProduct = () => {
+    setDuplicateGtin('');
+    handled.current = false;
+  };
+
+  const captureMoreImages = () => onScanned(duplicateGtin, true);
+
   const codeScanner = useCodeScanner({
     codeTypes: [
       'ean-13',
@@ -34,7 +64,7 @@ export function BarcodeScannerScreen({
       const value = String(codes.find(({ value }) => value)?.value || '').trim();
       if (!value) return;
       handled.current = true;
-      onScanned(value);
+      void validateScannedGtin(value);
     },
   });
 
@@ -80,6 +110,29 @@ export function BarcodeScannerScreen({
         <Text style={styles.hintTitle}>Place barcode inside the frame</Text>
         <Text style={styles.hintText}>Images can be captured continuously after detection.</Text>
       </View>
+      {checking && (
+        <View style={styles.validationOverlay}>
+          <View style={styles.validationCard}>
+            <ActivityIndicator size="large" color="#168fbe" />
+            <Text style={styles.validationTitle}>Checking product…</Text>
+          </View>
+        </View>
+      )}
+      {!!duplicateGtin && (
+        <View style={styles.validationOverlay}>
+          <View style={styles.duplicateCard}>
+            <View style={styles.warningCircle}><Text style={styles.warningIcon}>!</Text></View>
+            <Text style={styles.duplicateTitle}>This product already exists</Text>
+            <Text style={styles.duplicateText}>Do you want to capture more images for GTIN {duplicateGtin}?</Text>
+            <Pressable style={styles.primaryButton} onPress={captureMoreImages}>
+              <Text style={styles.primaryButtonText}>Capture more images</Text>
+            </Pressable>
+            <Pressable style={styles.secondaryButton} onPress={scanAnotherProduct}>
+              <Text style={styles.secondaryButtonText}>Scan another product</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
     </View>
   );
 }
@@ -104,5 +157,15 @@ const styles = StyleSheet.create({
   title: { color: '#fff', fontSize: 20, fontWeight: '700', marginBottom: 24 },
   primaryButton: { backgroundColor: '#168fbe', borderRadius: 12, paddingHorizontal: 24, paddingVertical: 14 },
   primaryButtonText: { color: '#fff', fontWeight: '700' },
+  secondaryButton: { marginTop: 12, paddingHorizontal: 18, paddingVertical: 10 },
+  secondaryButtonText: { color: '#168fbe', fontWeight: '700' },
   cancel: { color: '#fff', marginTop: 22 },
+  validationOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,0.64)', alignItems: 'center', justifyContent: 'center', padding: 24 },
+  validationCard: { width: '100%', maxWidth: 330, borderRadius: 20, padding: 26, backgroundColor: '#fff', alignItems: 'center' },
+  validationTitle: { marginTop: 14, color: '#243844', fontSize: 17, fontWeight: '700' },
+  duplicateCard: { width: '100%', maxWidth: 350, borderRadius: 22, padding: 24, backgroundColor: '#fff', alignItems: 'center' },
+  warningCircle: { width: 58, height: 58, borderRadius: 29, backgroundColor: '#fff0e8', alignItems: 'center', justifyContent: 'center' },
+  warningIcon: { color: '#dc5c24', fontSize: 34, lineHeight: 38, fontWeight: '800' },
+  duplicateTitle: { marginTop: 16, color: '#253742', fontSize: 20, fontWeight: '800', textAlign: 'center' },
+  duplicateText: { marginTop: 8, marginBottom: 22, color: '#677b87', fontSize: 14, lineHeight: 20, textAlign: 'center' },
 });
