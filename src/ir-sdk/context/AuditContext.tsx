@@ -15,6 +15,7 @@ import type {
 } from '../types/audit';
 
 export type AuditStep = 'orientation' | 'camera' | 'crop' | 'blur' | 'review';
+export type CaptureDirection = 'left' | 'right' | 'down';
 
 export type AuditResult = {
   imageUri: string;
@@ -51,8 +52,10 @@ type AuditState = {
 
 type AuditContextValue = AuditState & {
   capturedImages: AuditResult[];
+  captureDirection?: CaptureDirection;
   uploadUrl: string;
   setOrientation: (orientation: CaptureOrientation) => void;
+  setCaptureDirection: (direction: CaptureDirection) => void;
   setImage: (uri: string) => void;
   replaceImage: (uri: string) => void;
   setCrop: (crop: CropRect) => void;
@@ -101,6 +104,7 @@ export function AuditProvider({
     uploadProgress: 0,
   });
   const [capturedImages, setCapturedImages] = useState<AuditResult[]>([]);
+  const [captureDirection, setCaptureDirection] = useState<CaptureDirection>();
 
   const setOrientation = useCallback((orientation: CaptureOrientation) => {
     setState((current) => ({
@@ -207,8 +211,10 @@ export function AuditProvider({
     () => ({
       ...state,
       capturedImages,
+      captureDirection,
       uploadUrl,
       setOrientation,
+      setCaptureDirection,
       setImage,
       replaceImage,
       setCrop,
@@ -226,6 +232,7 @@ export function AuditProvider({
     [
       state,
       capturedImages,
+      captureDirection,
       uploadUrl,
       setOrientation,
       setImage,

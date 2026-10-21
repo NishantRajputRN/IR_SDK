@@ -51,8 +51,8 @@ export function CameraScreen() {
     onClose,
     onFinish,
     capturedImages,
-    showOverlapGuide,
-    overlapGuidePercent,
+    captureDirection,
+    setCaptureDirection,
   } = useAudit();
   const { hasPermission, requestPermission } = useCameraPermission();
   const devices = useCameraDevices();
@@ -82,22 +82,44 @@ export function CameraScreen() {
     orientationSelected &&
     (orientation === 'landscape' ? deviceIsPortrait : deviceIsLandscape);
   const previousImageUri = capturedImages[capturedImages.length - 1]?.imageUri;
+  const directionRequired = Boolean(previousImageUri && !captureDirection);
+  const ghostPercent = 20;
+  const previewHeight = isLandscape ? height : Math.max(360, height - 227);
+
+  const ghostContainerStyle =
+    captureDirection === 'left'
+      ? { top: 0, right: 0, bottom: 0, width: `${ghostPercent}%` }
+      : captureDirection === 'right'
+        ? { top: 0, left: 0, bottom: 0, width: `${ghostPercent}%` }
+        : { top: 0, left: 0, right: 0, height: `${ghostPercent}%` };
+  const ghostImageStyle =
+    captureDirection === 'left'
+      ? { left: 0, top: 0, width, height: previewHeight }
+      : captureDirection === 'right'
+        ? { right: 0, top: 0, width, height: previewHeight }
+        : { left: 0, bottom: 0, width, height: previewHeight };
+  const ghostBoundaryStyle =
+    captureDirection === 'left'
+      ? styles.overlapGuideBoundaryLeft
+      : captureDirection === 'right'
+        ? styles.overlapGuideBoundaryRight
+        : styles.overlapGuideBoundaryBottom;
 
   const overlapGuide =
-    showOverlapGuide && previousImageUri ? (
+    previousImageUri && captureDirection ? (
       <View
         pointerEvents="none"
-        style={[styles.overlapGuide, { width: `${overlapGuidePercent}%` }]}
+        style={[styles.overlapGuide, ghostContainerStyle]}
       >
         <Image
           source={{ uri: previousImageUri }}
           resizeMode="cover"
-          style={[styles.overlapGuideImage, { width }]}
+          style={[styles.overlapGuideImage, ghostImageStyle]}
         />
-        <View style={styles.overlapGuideBoundary} />
+        <View style={ghostBoundaryStyle} />
         <View style={styles.overlapGuideLabel}>
           <Text style={styles.overlapGuideLabelText}>
-            ALIGN PREVIOUS {Math.round(overlapGuidePercent)}%
+            ALIGN PREVIOUS {ghostPercent}%
           </Text>
         </View>
       </View>
@@ -234,7 +256,9 @@ export function CameraScreen() {
 
   const instruction =
     error ??
-    (!hasRequestedCamera && device
+    (directionRequired
+      ? 'Select the direction for the next image.'
+      : !hasRequestedCamera && device
       ? 'Rear camera unavailable — using the available camera.'
       : alignmentInstruction(
           alignment.horizontalGuidance,
@@ -278,7 +302,13 @@ export function CameraScreen() {
       <View style={styles.landscapePage}>
         {cameraPreview}
         {overlapGuide}
-        <CameraOverlay alignment={alignment} orientation={captureOrientation} />
+        <CameraOverlay
+          alignment={alignment}
+          orientation={captureOrientation}
+          showDirections={Boolean(previousImageUri)}
+          selectedDirection={captureDirection}
+          onDirectionPress={setCaptureDirection}
+        />
 
         <View
           style={[
@@ -335,12 +365,12 @@ export function CameraScreen() {
             </Text>
           </Pressable>
           <Pressable
-            disabled={!device || !cameraReady || busy || wrongOrientation}
+            disabled={!device || !cameraReady || busy || wrongOrientation || directionRequired}
             accessibilityLabel="Capture photo"
             onPress={capture}
             style={[
               styles.landscapeShutterRing,
-              (!device || !cameraReady || busy || wrongOrientation) &&
+              (!device || !cameraReady || busy || wrongOrientation || directionRequired) &&
                 styles.disabled,
             ]}
           >
@@ -454,7 +484,13 @@ export function CameraScreen() {
       <View style={styles.preview}>
         {cameraPreview}
         {overlapGuide}
-        <CameraOverlay alignment={alignment} orientation={captureOrientation} />
+        <CameraOverlay
+          alignment={alignment}
+          orientation={captureOrientation}
+          showDirections={Boolean(previousImageUri)}
+          selectedDirection={captureDirection}
+          onDirectionPress={setCaptureDirection}
+        />
       </View>
       <View
         style={[
@@ -488,12 +524,12 @@ export function CameraScreen() {
         )}
         <View style={styles.captureColumn}>
           <Pressable
-            disabled={!device || !cameraReady || busy || wrongOrientation}
+            disabled={!device || !cameraReady || busy || wrongOrientation || directionRequired}
             accessibilityLabel="Capture photo"
             onPress={capture}
             style={[
               styles.shutterRing,
-              (!device || !cameraReady || busy || wrongOrientation) &&
+              (!device || !cameraReady || busy || wrongOrientation || directionRequired) &&
                 styles.disabled,
             ]}
           >
@@ -590,27 +626,36 @@ const styles = StyleSheet.create({
   preview: { flex: 1, overflow: 'hidden', minHeight: 360 },
   overlapGuide: {
     position: 'absolute',
-    top: 0,
-    bottom: 0,
-    left: 0,
     overflow: 'hidden',
     zIndex: 2,
     backgroundColor: 'rgba(0, 0, 0, 0.08)',
   },
   overlapGuideImage: {
     position: 'absolute',
-    top: 0,
-    bottom: 0,
-    right: 0,
-    height: '100%',
-    opacity: 0.3,
+    opacity: 0.5,
   },
-  overlapGuideBoundary: {
+  overlapGuideBoundaryRight: {
     position: 'absolute',
     top: 0,
     right: 0,
     bottom: 0,
     width: 2,
+    backgroundColor: 'rgba(255, 213, 0, 0.95)',
+  },
+  overlapGuideBoundaryLeft: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    bottom: 0,
+    width: 2,
+    backgroundColor: 'rgba(255, 213, 0, 0.95)',
+  },
+  overlapGuideBoundaryBottom: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 2,
     backgroundColor: 'rgba(255, 213, 0, 0.95)',
   },
   overlapGuideLabel: {

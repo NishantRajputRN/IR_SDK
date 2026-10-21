@@ -1,13 +1,60 @@
-import { StyleSheet, View } from 'react-native';
+import { useEffect, useRef } from 'react';
+import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Alignment } from '../hooks/useAlignment';
 import type { CaptureOrientation } from '../types/audit';
+
+type CaptureDirection = 'left' | 'right' | 'down';
+
+function MovingDirectionArrow({ direction }: { direction: CaptureDirection }) {
+  const progress = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    progress.setValue(0);
+    const animation = Animated.loop(
+      Animated.timing(progress, {
+        toValue: 1,
+        duration: 900,
+        easing: Easing.inOut(Easing.ease),
+        useNativeDriver: true,
+      })
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [direction, progress]);
+
+  const translateX = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: direction === 'left' ? [18, -18] : [-18, 18],
+  });
+  const translateY = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: direction === 'down' ? [-18, 18] : [0, 0],
+  });
+
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[styles.movingArrow, { transform: [{ translateX }, { translateY }] }]}
+    >
+      <Text style={styles.movingArrowText}>
+        {direction === 'left' ? '←' : direction === 'right' ? '→' : '↓'}
+      </Text>
+    </Animated.View>
+  );
+}
 
 export function CameraOverlay({
   alignment,
   orientation,
+  showDirections = false,
+  selectedDirection,
+  onDirectionPress,
 }: {
   alignment: Alignment;
   orientation: CaptureOrientation;
+  showDirections?: boolean;
+  selectedDirection?: CaptureDirection;
+  onDirectionPress?: (direction: CaptureDirection) => void;
 }) {
   const horizontalError = alignment.horizontalError;
   const verticalError = alignment.verticalError;
@@ -29,14 +76,43 @@ export function CameraOverlay({
   );
 
   return (
-    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      <View style={styles.grid}>
+    <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+      <View pointerEvents="none" style={styles.grid}>
         <View style={[styles.v, styles.firstVertical]} />
         <View style={[styles.v, styles.secondVertical]} />
         <View style={[styles.h, styles.firstHorizontal]} />
         <View style={[styles.h, styles.secondHorizontal]} />
       </View>
-      <View style={styles.horizontal}>
+      {showDirections && (
+        <View pointerEvents="box-none" style={styles.guidance}>
+          {selectedDirection ? (
+            <MovingDirectionArrow direction={selectedDirection} />
+          ) : (<>
+          <Pressable
+            accessibilityLabel="Show previous image on the right"
+            onPress={() => onDirectionPress?.('left')}
+            style={[styles.directionArrow, styles.leftArrow]}
+          >
+            <Text style={styles.arrowText}>←</Text>
+          </Pressable>
+          <Pressable
+            accessibilityLabel="Show previous image on the left"
+            onPress={() => onDirectionPress?.('right')}
+            style={[styles.directionArrow, styles.rightArrow]}
+          >
+            <Text style={styles.arrowText}>→</Text>
+          </Pressable>
+          <Pressable
+            accessibilityLabel="Show previous image at the top"
+            onPress={() => onDirectionPress?.('down')}
+            style={[styles.directionArrow, styles.verticalArrow]}
+          >
+            <Text style={styles.arrowText}>↓</Text>
+          </Pressable>
+          </>)}
+        </View>
+      )}
+      <View pointerEvents="none" style={styles.horizontal}>
         <View style={styles.horizontalTrack} />
         <View
           style={[
@@ -46,7 +122,7 @@ export function CameraOverlay({
           ]}
         />
       </View>
-      <View style={styles.vertical}>
+      <View pointerEvents="none" style={styles.vertical}>
         <View style={styles.verticalTrack} />
         <View
           style={[
@@ -80,6 +156,58 @@ const styles = StyleSheet.create({
   secondVertical: { left: '66.66%' },
   firstHorizontal: { top: '33.33%' },
   secondHorizontal: { top: '66.66%' },
+  guidance: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  directionArrow: {
+    position: 'absolute',
+    width: 62,
+    height: 62,
+    alignItems: 'center',
+    justifyContent: 'center',
+    opacity: 0.72,
+  },
+  leftArrow: { left: '20%', top: '45%' },
+  rightArrow: { right: '20%', top: '45%' },
+  verticalArrow: {
+    left: '50%',
+    top: '57%',
+    marginLeft: -31,
+  },
+  arrowText: {
+    color: '#fff',
+    fontSize: 54,
+    lineHeight: 58,
+    fontWeight: '900',
+    textAlign: 'center',
+    textShadowColor: 'rgba(0,0,0,.65)',
+    textShadowOffset: { width: 0, height: 2 },
+    textShadowRadius: 4,
+  },
+  movingArrow: {
+    position: 'absolute',
+    left: '50%',
+    top: '49%',
+    width: 84,
+    height: 84,
+    marginLeft: -42,
+    marginTop: -42,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  movingArrowText: {
+    color: '#fff',
+    fontSize: 72,
+    lineHeight: 78,
+    fontWeight: '900',
+    textAlign: 'center',
+    transform: [{ scaleX: 0.78 }],
+    textShadowColor: 'rgba(0,0,0,.8)',
+    textShadowOffset: { width: 0, height: 3 },
+    textShadowRadius: 6,
+  },
   horizontal: {
     position: 'absolute',
     left: '36%',
