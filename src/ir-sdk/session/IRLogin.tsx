@@ -349,8 +349,16 @@ export function IRSessionHost() {
 
   const finish = async () => {
     if (!session) {
+      console.warn('[IR SDK][Session] Upload ignored: active session is unavailable');
       return;
     }
+    console.info('[IR SDK][Session] Finishing capture session', {
+      sessionId: session.id,
+      competitorMode: Boolean(session.options.competitor_mode),
+      existingGtin: competitorExistingGtin,
+      gtin: competitorGtin,
+      imageCount: capturedImages.current.length,
+    });
     if (session.options.skip_session_upload) {
       const localImageUrls = (await Promise.all(
         capturedImages.current.map((image) =>
@@ -371,6 +379,12 @@ export function IRSessionHost() {
         { ...session.options, competitor_existing_gtin: competitorExistingGtin },
         competitorGtin
       );
+      console.info('[IR SDK][Session] Competitor upload result', {
+        gtin: competitorGtin,
+        imageCount: capturedImages.current.length,
+        queued: result.queued,
+        uploadStatus: result.uploadStatus,
+      });
       finishSession(result);
       return;
     }
@@ -423,6 +437,10 @@ export function IRSessionHost() {
               storeName: getShopName(),
               shelfType: session.options.shelf_type,
               imageCounter: 1,
+              barcode: competitorGtin || undefined,
+              captureMode: session.options.competitor_mode
+                ? 'product-front-back'
+                : undefined,
             }}
             initialOrientation={session.options.capture_orientation}
             showOverlapGuide={

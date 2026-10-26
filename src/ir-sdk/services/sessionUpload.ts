@@ -354,19 +354,38 @@ async function processCompetitorJob(
       const formData = new FormData();
       formData.append('gtin', job.gtin);
       formData.append('variant', '');
-      job.images.forEach(({ imageUri }, index) => {
+      job.images.slice(2).forEach(({ imageUri }, index) => {
         formData.append('images', {
           uri: imageUri,
-          name: String(imageUri).split('/').pop() || `competitor-${index + 1}.jpg`,
+          name: String(imageUri).split('/').pop() || `competitor-extra-${index + 1}.jpg`,
           type: 'image/jpeg',
         } as never);
       });
+      const facingImage = job.images[0]?.imageUri;
+      const barcodeImage = job.images[1]?.imageUri;
+      if (facingImage) {
+        formData.append('facingimage', {
+          uri: facingImage,
+          name: String(facingImage).split('/').pop() || 'product-facing.jpg',
+          type: 'image/jpeg',
+        } as never);
+      }
+      if (barcodeImage) {
+        formData.append('barcodeimages', {
+          uri: barcodeImage,
+          name: String(barcodeImage).split('/').pop() || 'product-backside-barcode.jpg',
+          type: 'image/jpeg',
+        } as never);
+      }
       console.info('[IR SDK][Competitor Existing GTIN] register_sku request', {
         url: COMPETITOR_REGISTER_URL,
         method: 'POST',
         gtin: job.gtin,
         variant: '',
         imageCount: job.images.length,
+        additionalImageCount: Math.max(0, job.images.length - 2),
+        facingImage,
+        barcodeImage,
         images: job.images.map(({ imageUri }) => ({
           uri: imageUri,
           name: String(imageUri).split('/').pop(),
@@ -440,6 +459,11 @@ export async function uploadCompetitorImages(
   gtin: string
 ): Promise<SessionImageUrls> {
   if (images.length === 0) return [];
+  if (images.length < 2) {
+    throw new Error(
+      'Capture both the product facing image and the product backside/barcode image.'
+    );
+  }
   const normalizedGtin = String(gtin || '').trim();
   if (!normalizedGtin) throw new Error('Scan a valid product barcode first.');
 

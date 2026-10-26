@@ -1,45 +1,20 @@
 import { useEffect, useRef } from 'react';
-import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native';
 import type { Alignment } from '../hooks/useAlignment';
 import type { CaptureOrientation } from '../types/audit';
 
 type CaptureDirection = 'left' | 'right' | 'down';
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-function MovingDirectionArrow({ direction }: { direction: CaptureDirection }) {
-  const progress = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    progress.setValue(0);
-    const animation = Animated.loop(
-      Animated.timing(progress, {
-        toValue: 1,
-        duration: 900,
-        easing: Easing.inOut(Easing.ease),
-        useNativeDriver: true,
-      })
-    );
-    animation.start();
-    return () => animation.stop();
-  }, [direction, progress]);
-
-  const translateX = progress.interpolate({
-    inputRange: [0, 1],
-    outputRange: direction === 'left' ? [18, -18] : [-18, 18],
-  });
-  const translateY = progress.interpolate({
-    inputRange: [0, 1],
-    outputRange: direction === 'down' ? [-18, 18] : [0, 0],
-  });
+function DirectionArrowIcon({ direction }: { direction: CaptureDirection }) {
+  const rotation =
+    direction === 'left' ? '180deg' : direction === 'down' ? '90deg' : '0deg';
 
   return (
-    <Animated.View
-      pointerEvents="none"
-      style={[styles.movingArrow, { transform: [{ translateX }, { translateY }] }]}
-    >
-      <Text style={styles.movingArrowText}>
-        {direction === 'left' ? '←' : direction === 'right' ? '→' : '↓'}
-      </Text>
-    </Animated.View>
+    <View style={[styles.arrowIcon, { transform: [{ rotate: rotation }] }]}>
+      <View style={styles.arrowShaft} />
+      <View style={styles.arrowHead} />
+    </View>
   );
 }
 
@@ -48,12 +23,14 @@ export function CameraOverlay({
   orientation,
   showDirections = false,
   selectedDirection,
+  flowLocked = false,
   onDirectionPress,
 }: {
   alignment: Alignment;
   orientation: CaptureOrientation;
   showDirections?: boolean;
   selectedDirection?: CaptureDirection;
+  flowLocked?: boolean;
   onDirectionPress?: (direction: CaptureDirection) => void;
 }) {
   const horizontalError = alignment.horizontalError;
@@ -74,9 +51,48 @@ export function CameraOverlay({
     -verticalLimit,
     Math.min(verticalLimit, verticalError * verticalSensitivity)
   );
+  const arrowProgress = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    arrowProgress.stopAnimation();
+    arrowProgress.setValue(0);
+    if (!selectedDirection) return;
+
+    const animation = Animated.loop(
+      Animated.sequence([
+        Animated.timing(arrowProgress, {
+          toValue: 1,
+          duration: 450,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(arrowProgress, {
+          toValue: 0,
+          duration: 450,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [arrowProgress, selectedDirection]);
+
+  const horizontalArrowTravel = arrowProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: selectedDirection === 'left' ? [6, -6] : [-6, 6],
+  });
+  const verticalArrowTravel = arrowProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-6, 6],
+  });
+  const selectedArrowTransform =
+    selectedDirection === 'left' || selectedDirection === 'right'
+      ? [{ translateX: horizontalArrowTravel }]
+      : [{ translateY: verticalArrowTravel }];
 
   return (
-    <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+    <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, styles.overlay]}>
       <View pointerEvents="none" style={styles.grid}>
         <View style={[styles.v, styles.firstVertical]} />
         <View style={[styles.v, styles.secondVertical]} />
@@ -85,31 +101,48 @@ export function CameraOverlay({
       </View>
       {showDirections && (
         <View pointerEvents="box-none" style={styles.guidance}>
-          {selectedDirection ? (
-            <MovingDirectionArrow direction={selectedDirection} />
-          ) : (<>
-          <Pressable
+          {(!flowLocked || selectedDirection === 'left') && <AnimatedPressable
             accessibilityLabel="Show previous image on the right"
+            accessibilityState={{ disabled: flowLocked }}
+            disabled={flowLocked}
             onPress={() => onDirectionPress?.('left')}
-            style={[styles.directionArrow, styles.leftArrow]}
+            style={[
+              styles.directionArrow,
+              styles.leftArrow,
+              selectedDirection === 'left' && styles.selectedArrow,
+              selectedDirection === 'left' && { transform: selectedArrowTransform },
+            ]}
           >
-            <Text style={styles.arrowText}>←</Text>
-          </Pressable>
-          <Pressable
+            <DirectionArrowIcon direction="left" />
+          </AnimatedPressable>}
+          {(!flowLocked || selectedDirection === 'right') && <AnimatedPressable
             accessibilityLabel="Show previous image on the left"
+            accessibilityState={{ disabled: flowLocked }}
+            disabled={flowLocked}
             onPress={() => onDirectionPress?.('right')}
-            style={[styles.directionArrow, styles.rightArrow]}
+            style={[
+              styles.directionArrow,
+              styles.rightArrow,
+              selectedDirection === 'right' && styles.selectedArrow,
+              selectedDirection === 'right' && { transform: selectedArrowTransform },
+            ]}
           >
-            <Text style={styles.arrowText}>→</Text>
-          </Pressable>
-          <Pressable
+            <DirectionArrowIcon direction="right" />
+          </AnimatedPressable>}
+          {(!flowLocked || selectedDirection === 'down') && <AnimatedPressable
             accessibilityLabel="Show previous image at the top"
+            accessibilityState={{ disabled: flowLocked }}
+            disabled={flowLocked}
             onPress={() => onDirectionPress?.('down')}
-            style={[styles.directionArrow, styles.verticalArrow]}
+            style={[
+              styles.directionArrow,
+              styles.verticalArrow,
+              selectedDirection === 'down' && styles.selectedArrow,
+              selectedDirection === 'down' && { transform: selectedArrowTransform },
+            ]}
           >
-            <Text style={styles.arrowText}>↓</Text>
-          </Pressable>
-          </>)}
+            <DirectionArrowIcon direction="down" />
+          </AnimatedPressable>}
         </View>
       )}
       <View pointerEvents="none" style={styles.horizontal}>
@@ -137,6 +170,10 @@ export function CameraOverlay({
 }
 
 const styles = StyleSheet.create({
+  overlay: {
+    zIndex: 12,
+    elevation: 12,
+  },
   grid: { ...StyleSheet.absoluteFill },
   v: {
     position: 'absolute',
@@ -160,6 +197,8 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
+    zIndex: 13,
+    elevation: 13,
   },
   directionArrow: {
     position: 'absolute',
@@ -169,6 +208,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     opacity: 0.72,
   },
+  selectedArrow: {
+    opacity: 1,
+    transform: [{ scale: 1.12 }],
+  },
   leftArrow: { left: '20%', top: '45%' },
   rightArrow: { right: '20%', top: '45%' },
   verticalArrow: {
@@ -176,37 +219,31 @@ const styles = StyleSheet.create({
     top: '57%',
     marginLeft: -31,
   },
-  arrowText: {
-    color: '#fff',
-    fontSize: 54,
-    lineHeight: 58,
-    fontWeight: '900',
-    textAlign: 'center',
-    textShadowColor: 'rgba(0,0,0,.65)',
-    textShadowOffset: { width: 0, height: 2 },
-    textShadowRadius: 4,
-  },
-  movingArrow: {
-    position: 'absolute',
-    left: '50%',
-    top: '49%',
-    width: 84,
-    height: 84,
-    marginLeft: -42,
-    marginTop: -42,
+  arrowIcon: {
+    width: 52,
+    height: 30,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  movingArrowText: {
-    color: '#fff',
-    fontSize: 72,
-    lineHeight: 78,
-    fontWeight: '900',
-    textAlign: 'center',
-    transform: [{ scaleX: 0.78 }],
-    textShadowColor: 'rgba(0,0,0,.8)',
-    textShadowOffset: { width: 0, height: 3 },
-    textShadowRadius: 6,
+  arrowShaft: {
+    position: 'absolute',
+    left: 4,
+    width: 32,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#fff',
+  },
+  arrowHead: {
+    position: 'absolute',
+    right: 2,
+    width: 0,
+    height: 0,
+    borderTopWidth: 12,
+    borderBottomWidth: 12,
+    borderLeftWidth: 18,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+    borderLeftColor: '#fff',
   },
   horizontal: {
     position: 'absolute',

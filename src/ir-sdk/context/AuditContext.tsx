@@ -16,6 +16,7 @@ import type {
 
 export type AuditStep = 'orientation' | 'camera' | 'crop' | 'blur' | 'review';
 export type CaptureDirection = 'left' | 'right' | 'down';
+type CapturePattern = 'horizontal-continuous' | 'down-grid';
 
 export type AuditResult = {
   imageUri: string;
@@ -53,6 +54,7 @@ type AuditState = {
 type AuditContextValue = AuditState & {
   capturedImages: AuditResult[];
   captureDirection?: CaptureDirection;
+  captureFlowLocked: boolean;
   uploadUrl: string;
   setOrientation: (orientation: CaptureOrientation) => void;
   setCaptureDirection: (direction: CaptureDirection) => void;
@@ -105,6 +107,33 @@ export function AuditProvider({
   });
   const [capturedImages, setCapturedImages] = useState<AuditResult[]>([]);
   const [captureDirection, setCaptureDirection] = useState<CaptureDirection>();
+  const [sideDirection, setSideDirection] = useState<Extract<CaptureDirection, 'left' | 'right'>>();
+  const [capturePattern, setCapturePattern] = useState<CapturePattern>();
+  const [initialDownImageCount, setInitialDownImageCount] = useState(0);
+  const [columnDownImageCount, setColumnDownImageCount] = useState(0);
+  const [downImagesPerColumn, setDownImagesPerColumn] = useState<number>();
+
+  const selectCaptureDirection = useCallback(
+    (direction: CaptureDirection) => {
+      // Once horizontal traversal starts, direction changes are automatic
+      // until the session is uploaded.
+      if (sideDirection) return;
+
+      const selectedPattern =
+        capturePattern ??
+        (direction === 'down' ? 'down-grid' : 'horizontal-continuous');
+      if (!capturePattern) setCapturePattern(selectedPattern);
+
+      if (direction === 'left' || direction === 'right') {
+        setSideDirection(direction);
+        if (selectedPattern === 'down-grid') {
+          setDownImagesPerColumn(Math.max(1, initialDownImageCount));
+        }
+      }
+      setCaptureDirection(direction);
+    },
+    [capturePattern, initialDownImageCount, sideDirection]
+  );
 
   const setOrientation = useCallback((orientation: CaptureOrientation) => {
     setState((current) => ({
@@ -187,6 +216,30 @@ export function AuditProvider({
           ? current
           : [...current, result]
       );
+      if (capturePattern === 'horizontal-continuous' && sideDirection) {
+        // Left-first and right-first sessions retain the original behavior:
+        // keep showing the chosen side after every captured image.
+        setCaptureDirection(sideDirection);
+      } else if (captureDirection === 'down') {
+        if (sideDirection && downImagesPerColumn) {
+          const nextDownCount = columnDownImageCount + 1;
+          if (nextDownCount >= downImagesPerColumn) {
+            setColumnDownImageCount(0);
+            setCaptureDirection(sideDirection);
+          } else {
+            setColumnDownImageCount(nextDownCount);
+          }
+        } else {
+          // Before a side is chosen, remember how many images make one full
+          // vertical column. Every later column repeats this exact count.
+          setInitialDownImageCount((current) => current + 1);
+        }
+      } else if (captureDirection === 'left' || captureDirection === 'right') {
+        // A horizontal arrow is valid for one transition image only. After it
+        // is captured, automatically return to the vertical column flow.
+        setColumnDownImageCount(0);
+        setCaptureDirection('down');
+      }
       onComplete?.(result);
       setState((current) => ({
         step: 'camera',
@@ -200,7 +253,15 @@ export function AuditProvider({
         uploadProgress: 0,
       }));
     },
-    [onComplete, state]
+    [
+      captureDirection,
+      capturePattern,
+      columnDownImageCount,
+      downImagesPerColumn,
+      onComplete,
+      sideDirection,
+      state,
+    ]
   );
 
   const goToStep = useCallback((step: AuditStep) => {
@@ -212,9 +273,10 @@ export function AuditProvider({
       ...state,
       capturedImages,
       captureDirection,
+      captureFlowLocked: Boolean(sideDirection),
       uploadUrl,
       setOrientation,
-      setCaptureDirection,
+      setCaptureDirection: selectCaptureDirection,
       setImage,
       replaceImage,
       setCrop,
@@ -233,8 +295,10 @@ export function AuditProvider({
       state,
       capturedImages,
       captureDirection,
+      sideDirection,
       uploadUrl,
       setOrientation,
+      selectCaptureDirection,
       setImage,
       replaceImage,
       setCrop,

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   Camera,
   useCameraDevice,
@@ -7,6 +7,8 @@ import {
   useCodeScanner,
 } from 'react-native-vision-camera';
 import { checkCompetitorGtinExists } from '../services/competitorGtin';
+
+const PRODUCT_BARCODE_TYPES = ['ean-13', 'code-128', 'itf'] as const;
 
 export function BarcodeScannerScreen({
   onScanned,
@@ -22,6 +24,10 @@ export function BarcodeScannerScreen({
   const handled = useRef(false);
   const [checking, setChecking] = useState(false);
   const [duplicateGtin, setDuplicateGtin] = useState('');
+  const [scanError, setScanError] = useState('');
+  const [pendingGtin, setPendingGtin] = useState('');
+  const [manualGtin, setManualGtin] = useState('');
+  const [manualEntryVisible, setManualEntryVisible] = useState(false);
 
   const validateScannedGtin = async (value: string) => {
     setChecking(true);
@@ -47,24 +53,58 @@ export function BarcodeScannerScreen({
 
   const captureMoreImages = () => onScanned(duplicateGtin, true);
 
+  const confirmScannedBarcode = () => {
+    const value = pendingGtin;
+    setPendingGtin('');
+    void validateScannedGtin(value);
+  };
+
+  const editScannedBarcode = () => {
+    setManualGtin(pendingGtin);
+    setPendingGtin('');
+    setManualEntryVisible(true);
+  };
+
+  const submitManualBarcode = () => {
+    const value = manualGtin.trim();
+    if (!/^\d+$/.test(value)) {
+      setScanError('Barcode must contain numbers only.');
+      return;
+    }
+    if (value.length < 13) {
+      setScanError('Barcode must contain at least 13 digits.');
+      return;
+    }
+    setScanError('');
+    setManualEntryVisible(false);
+    void validateScannedGtin(value);
+  };
+
   const codeScanner = useCodeScanner({
-    codeTypes: [
-      'ean-13',
-      'ean-8',
-      'upc-a',
-      'upc-e',
-      'code-128',
-      'code-39',
-      'itf',
-      'codabar',
-      'qr',
-    ],
+    codeTypes: [...PRODUCT_BARCODE_TYPES],
     onCodeScanned: (codes) => {
       if (handled.current) return;
-      const value = String(codes.find(({ value }) => value)?.value || '').trim();
-      if (!value) return;
+      const productBarcode = codes.find(({ type }) =>
+        PRODUCT_BARCODE_TYPES.includes(
+          type as (typeof PRODUCT_BARCODE_TYPES)[number]
+        )
+      );
+      // Android scanners can occasionally report formats outside the requested
+      // list. Never accept QR (or any other 2D format) at callback level.
+      if (!productBarcode || productBarcode.type === 'qr') return;
+
+      const value = String(productBarcode.value || '').trim();
+      if (!/^\d+$/.test(value)) {
+        setScanError('Barcode must contain numbers only.');
+        return;
+      }
+      if (value.length < 13) {
+        setScanError('Barcode must contain at least 13 digits.');
+        return;
+      }
+      setScanError('');
       handled.current = true;
-      void validateScannedGtin(value);
+      setPendingGtin(value);
     },
   });
 
@@ -108,13 +148,57 @@ export function BarcodeScannerScreen({
       </View>
       <View style={styles.hintCard}>
         <Text style={styles.hintTitle}>Place barcode inside the frame</Text>
-        <Text style={styles.hintText}>Images can be captured continuously after detection.</Text>
+        <Text style={scanError ? styles.scanErrorText : styles.hintText}>
+          {scanError || 'Images can be captured continuously after detection.'}
+        </Text>
       </View>
       {checking && (
         <View style={styles.validationOverlay}>
           <View style={styles.validationCard}>
             <ActivityIndicator size="large" color="#168fbe" />
             <Text style={styles.validationTitle}>Checking product…</Text>
+          </View>
+        </View>
+      )}
+      {!!pendingGtin && (
+        <View style={styles.validationOverlay}>
+          <View style={styles.duplicateCard}>
+            <Text style={styles.confirmationEyebrow}>BARCODE DETECTED</Text>
+            <Text style={styles.confirmationNumber}>{pendingGtin}</Text>
+            <Text style={styles.duplicateText}>Is this barcode number correct?</Text>
+            <View style={styles.confirmationActions}>
+              <Pressable style={[styles.confirmationButton, styles.noButton]} onPress={editScannedBarcode}>
+                <Text style={styles.noButtonText}>No</Text>
+              </Pressable>
+              <Pressable style={[styles.confirmationButton, styles.yesButton]} onPress={confirmScannedBarcode}>
+                <Text style={styles.primaryButtonText}>Yes, confirm</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      )}
+      {manualEntryVisible && (
+        <View style={styles.validationOverlay}>
+          <View style={styles.duplicateCard}>
+            <Text style={styles.duplicateTitle}>Enter barcode number</Text>
+            <Text style={styles.duplicateText}>Enter the numeric barcode printed on the product.</Text>
+            <TextInput
+              autoFocus
+              keyboardType="number-pad"
+              maxLength={32}
+              onChangeText={(value) => {
+                setManualGtin(value.replace(/\D/g, ''));
+                setScanError('');
+              }}
+              placeholder="Minimum 13 digits"
+              placeholderTextColor="#91a1aa"
+              style={styles.barcodeInput}
+              value={manualGtin}
+            />
+            {!!scanError && <Text style={styles.manualError}>{scanError}</Text>}
+            <Pressable style={[styles.primaryButton, styles.fullWidthButton]} onPress={submitManualBarcode}>
+              <Text style={styles.primaryButtonText}>Continue</Text>
+            </Pressable>
           </View>
         </View>
       )}
@@ -154,6 +238,7 @@ const styles = StyleSheet.create({
   hintCard: { position: 'absolute', bottom: 54, left: 24, right: 24, padding: 18, borderRadius: 16, backgroundColor: 'rgba(3,15,22,0.82)', alignItems: 'center' },
   hintTitle: { color: '#fff', fontSize: 17, fontWeight: '700' },
   hintText: { color: '#c8d6dc', fontSize: 13, marginTop: 6, textAlign: 'center' },
+  scanErrorText: { color: '#ff8a8a', fontSize: 13, fontWeight: '700', marginTop: 6, textAlign: 'center' },
   title: { color: '#fff', fontSize: 20, fontWeight: '700', marginBottom: 24 },
   primaryButton: { backgroundColor: '#168fbe', borderRadius: 12, paddingHorizontal: 24, paddingVertical: 14 },
   primaryButtonText: { color: '#fff', fontWeight: '700' },
@@ -168,4 +253,14 @@ const styles = StyleSheet.create({
   warningIcon: { color: '#dc5c24', fontSize: 34, lineHeight: 38, fontWeight: '800' },
   duplicateTitle: { marginTop: 16, color: '#253742', fontSize: 20, fontWeight: '800', textAlign: 'center' },
   duplicateText: { marginTop: 8, marginBottom: 22, color: '#677b87', fontSize: 14, lineHeight: 20, textAlign: 'center' },
+  confirmationEyebrow: { color: '#168fbe', fontSize: 11, fontWeight: '900', letterSpacing: 1.4 },
+  confirmationNumber: { color: '#1d303b', fontSize: 25, fontWeight: '900', letterSpacing: 1.2, marginTop: 10 },
+  confirmationActions: { width: '100%', flexDirection: 'row', gap: 10 },
+  confirmationButton: { flex: 1, minHeight: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  noButton: { borderWidth: 1, borderColor: '#b9c7ce', backgroundColor: '#f3f7f9' },
+  noButtonText: { color: '#405560', fontWeight: '800' },
+  yesButton: { backgroundColor: '#168fbe' },
+  barcodeInput: { width: '100%', height: 52, borderWidth: 1.5, borderColor: '#8bc9e2', borderRadius: 12, paddingHorizontal: 15, color: '#1d303b', fontSize: 18, fontWeight: '700', letterSpacing: 1 },
+  manualError: { alignSelf: 'flex-start', color: '#c43d3d', fontSize: 12, fontWeight: '700', marginTop: 7 },
+  fullWidthButton: { width: '100%', alignItems: 'center', marginTop: 16 },
 });

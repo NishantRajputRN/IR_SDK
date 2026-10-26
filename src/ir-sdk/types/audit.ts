@@ -16,4 +16,6 @@ export type AuditMetadata = {
   storeName: string;
   shelfType: string;
   imageCounter: number;
+  barcode?: string;
+  captureMode?: 'product-front-back';
 };

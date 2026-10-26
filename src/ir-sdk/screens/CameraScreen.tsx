@@ -52,6 +52,7 @@ export function CameraScreen() {
     onFinish,
     capturedImages,
     captureDirection,
+    captureFlowLocked,
     setCaptureDirection,
   } = useAudit();
   const { hasPermission, requestPermission } = useCameraPermission();
@@ -82,7 +83,18 @@ export function CameraScreen() {
     orientationSelected &&
     (orientation === 'landscape' ? deviceIsPortrait : deviceIsLandscape);
   const previousImageUri = capturedImages[capturedImages.length - 1]?.imageUri;
-  const directionRequired = Boolean(previousImageUri && !captureDirection);
+  const isProductFrontBackCapture = metadata.captureMode === 'product-front-back';
+  const requiredImageCount = isProductFrontBackCapture ? 2 : 1;
+  const directionRequired = Boolean(
+    !isProductFrontBackCapture && previousImageUri && !captureDirection
+  );
+  const captureGuide = isProductFrontBackCapture
+    ? capturedImages.length === 0
+      ? 'Capture product facing image'
+      : capturedImages.length === 1
+        ? 'Capture product backside/barcode image'
+        : 'Capture additional product images or upload'
+    : '';
   const ghostPercent = 20;
   const previewHeight = isLandscape ? height : Math.max(360, height - 227);
 
@@ -238,12 +250,27 @@ export function CameraScreen() {
   };
 
   const uploadImages = async () => {
-    if (capturedImages.length === 0 || !onFinish) return;
+    console.info('[IR SDK][Camera] Upload pressed', {
+      capturedImageCount: capturedImages.length,
+      requiredImageCount,
+      hasFinishHandler: Boolean(onFinish),
+      captureMode: metadata.captureMode || 'standard',
+    });
+    if (capturedImages.length < requiredImageCount || !onFinish) {
+      setError(
+        capturedImages.length < requiredImageCount
+          ? `Capture ${requiredImageCount - capturedImages.length} more required image(s).`
+          : 'Upload handler is unavailable.'
+      );
+      return;
+    }
     try {
       setError(undefined);
       setUploading(true);
       await onFinish();
+      console.info('[IR SDK][Camera] Upload flow completed');
     } catch (uploadError) {
+      console.error('[IR SDK][Camera] Upload flow failed', uploadError);
       setError(
         uploadError instanceof Error
           ? uploadError.message
@@ -305,10 +332,21 @@ export function CameraScreen() {
         <CameraOverlay
           alignment={alignment}
           orientation={captureOrientation}
-          showDirections={Boolean(previousImageUri)}
+          showDirections={Boolean(previousImageUri) && !isProductFrontBackCapture}
           selectedDirection={captureDirection}
+          flowLocked={captureFlowLocked}
           onDirectionPress={setCaptureDirection}
         />
+        {!!metadata.barcode && (
+          <View
+            pointerEvents="none"
+            style={[styles.barcodeBadge, styles.landscapeBarcodeBadge, { top: 16 + insets.top }]}
+          >
+            <Text style={styles.barcodeLabel}>BARCODE</Text>
+            <Text style={styles.barcodeValue}>{metadata.barcode}</Text>
+            {!!captureGuide && <Text style={styles.captureGuideText}>{captureGuide}</Text>}
+          </View>
+        )}
 
         <View
           style={[
@@ -399,10 +437,11 @@ export function CameraScreen() {
           ) : (
             <View style={styles.landscapeSideControl} />
           )}
-          {capturedImages.length > 0 && onFinish ? (
+          {capturedImages.length >= requiredImageCount && onFinish ? (
             <Pressable
               accessibilityLabel={`Upload ${capturedImages.length} captured images`}
               disabled={uploading || busy}
+              hitSlop={12}
               onPress={uploadImages}
               style={[
                 styles.cameraUploadButton,
@@ -487,10 +526,18 @@ export function CameraScreen() {
         <CameraOverlay
           alignment={alignment}
           orientation={captureOrientation}
-          showDirections={Boolean(previousImageUri)}
+          showDirections={Boolean(previousImageUri) && !isProductFrontBackCapture}
           selectedDirection={captureDirection}
+          flowLocked={captureFlowLocked}
           onDirectionPress={setCaptureDirection}
         />
+        {!!metadata.barcode && (
+          <View pointerEvents="none" style={styles.barcodeBadge}>
+            <Text style={styles.barcodeLabel}>BARCODE</Text>
+            <Text style={styles.barcodeValue}>{metadata.barcode}</Text>
+            {!!captureGuide && <Text style={styles.captureGuideText}>{captureGuide}</Text>}
+          </View>
+        )}
       </View>
       <View
         style={[
@@ -538,10 +585,11 @@ export function CameraScreen() {
             </View>
           </Pressable>
         </View>
-        {capturedImages.length > 0 && onFinish ? (
+        {capturedImages.length >= requiredImageCount && onFinish ? (
           <Pressable
             accessibilityLabel={`Upload ${capturedImages.length} captured images`}
             disabled={uploading || busy}
+            hitSlop={12}
             onPress={uploadImages}
             style={[
               styles.cameraUploadButton,
@@ -624,6 +672,45 @@ const styles = StyleSheet.create({
   metaText: { color: '#fff', fontSize: 14, fontWeight: '700' },
   metaSubtext: { color: '#d8d8d8', fontSize: 11, marginTop: 2 },
   preview: { flex: 1, overflow: 'hidden', minHeight: 360 },
+  barcodeBadge: {
+    position: 'absolute',
+    top: 14,
+    alignSelf: 'center',
+    zIndex: 16,
+    elevation: 16,
+    minWidth: 180,
+    maxWidth: '72%',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: 'rgba(0, 0, 0, 0.68)',
+    alignItems: 'center',
+  },
+  landscapeBarcodeBadge: {
+    left: '38%',
+    right: '38%',
+    maxWidth: undefined,
+  },
+  barcodeLabel: {
+    color: '#b7dff0',
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+  },
+  barcodeValue: {
+    color: '#fff',
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: 1,
+    marginTop: 1,
+  },
+  captureGuideText: {
+    color: '#ffe66d',
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: 4,
+    textAlign: 'center',
+  },
   overlapGuide: {
     position: 'absolute',
     overflow: 'hidden',
@@ -705,6 +792,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-around',
     alignItems: 'center',
+    zIndex: 30,
+    elevation: 30,
   },
   captureColumn: { alignItems: 'center' },
   shutterRing: {
@@ -916,6 +1005,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-around',
     paddingVertical: 18,
+    zIndex: 30,
+    elevation: 30,
   },
   landscapeFlash: {
     width: 48,
