@@ -103,6 +103,12 @@ function finishSession(imageUrls: SessionImageUrls) {
   if (!session) {
     return;
   }
+  console.info('[IR SDK][Session] Closing capture UI', {
+    sessionId: session.id,
+    imageCount: imageUrls.length,
+    competitorMode: Boolean(session.options.competitor_mode),
+    uploadStatus: imageUrls.uploadStatus,
+  });
   Orientation.unlockAllOrientations();
   lastCompletedBatchId = String(
     imageUrls.batch_id || imageUrls.batchId || ''
@@ -360,15 +366,38 @@ export function IRSessionHost() {
       imageCount: capturedImages.current.length,
     });
     if (session.options.skip_session_upload) {
-      const localImageUrls = (await Promise.all(
-        capturedImages.current.map((image) =>
-          durableFiles.persist(image.imageUri)
-        )
-      )) as SessionImageUrls;
+      console.info('[IR SDK][Session] Returning captured images to host app', {
+        sessionId: session.id,
+        imageCount: capturedImages.current.length,
+        gtin: competitorGtin,
+      });
+      let localImageUrls: SessionImageUrls;
+      try {
+        localImageUrls = (await Promise.all(
+          capturedImages.current.map((image) =>
+            durableFiles.persist(image.imageUri)
+          )
+        )) as SessionImageUrls;
+      } catch (error) {
+        if (!session.options.competitor_mode) throw error;
+        console.warn(
+          '[IR SDK][Session] Could not make competitor images durable; returning captured URIs',
+          error
+        );
+        localImageUrls = capturedImages.current.map(
+          (image) => image.imageUri
+        ) as SessionImageUrls;
+      }
       const batchId = String(session.options.batch_id || '').trim();
       if (batchId) {
         localImageUrls.batchId = batchId;
         localImageUrls.batch_id = batchId;
+      }
+      if (session.options.competitor_mode) {
+        localImageUrls.gtin = competitorGtin;
+        localImageUrls.existingGtin = competitorExistingGtin;
+        localImageUrls.queued = false;
+        localImageUrls.uploadStatus = 'captured';
       }
       finishSession(localImageUrls);
       return;
@@ -429,6 +458,7 @@ export function IRSessionHost() {
             }}
             onClose={requestCloseSession}
             gtinListUrl={session.options.competitor_gtin_list_url}
+            gtinProjectId={session.options.competitor_gtin_project_id}
           />
         ) : session ? (
           <AuditSDK

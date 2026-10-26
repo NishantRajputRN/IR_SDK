@@ -10,8 +10,8 @@ const SESSION_ORIENTATION_KEY = '@ir-sdk/session-orientations-v1';
 const SESSION_BATCH_MAP_KEY = '@ir-sdk/session-batch-map-v1';
 const COMPETITOR_QUEUE_KEY = '@ir-sdk/competitor-upload-queue-v1';
 const COMPETITOR_HISTORY_KEY = '@ir-sdk/competitor-upload-history-v1';
-const COMPETITOR_REGISTER_URL =
-  'https://shelfassure.parinaam.in/annotationapi/v1/register_sku';
+const COMPETITOR_IMAGES_URL =
+  'https://shelfassure.parinaam.in/annotationapi/v1/addSkuImagesOrGtin';
 const PRESIGNED_URL_MAX_AGE_MS = 23 * 60 * 60 * 1000;
 
 type UploadTarget = {
@@ -64,6 +64,8 @@ export type SessionUploadOptions = {
   competitor_existing_gtin?: boolean;
   /** Optional override for the API used to reject already registered GTINs. */
   competitor_gtin_list_url?: string;
+  /** Project whose GTIN list should be used during scan confirmation. */
+  competitor_gtin_project_id?: string;
 };
 
 type StoredSessionOrientations = Record<string, CaptureOrientation>;
@@ -353,7 +355,8 @@ async function processCompetitorJob(
       let productDetails: SessionUploadImageStatus['productDetails'];
       const formData = new FormData();
       formData.append('gtin', job.gtin);
-      formData.append('variant', '');
+      formData.append('project_id', String(job.options.project_id || ''));
+      formData.append('created_by', String(job.options.user_id || ''));
       job.images.slice(2).forEach(({ imageUri }, index) => {
         formData.append('images', {
           uri: imageUri,
@@ -377,33 +380,34 @@ async function processCompetitorJob(
           type: 'image/jpeg',
         } as never);
       }
-      console.info('[IR SDK][Competitor Existing GTIN] register_sku request', {
-        url: COMPETITOR_REGISTER_URL,
+      console.info('[IR SDK][Competitor Images] addSkuImagesOrGtin request', {
+        url: COMPETITOR_IMAGES_URL,
         method: 'POST',
         gtin: job.gtin,
-        variant: '',
+        project_id: job.options.project_id,
+        created_by: job.options.user_id,
         imageCount: job.images.length,
         additionalImageCount: Math.max(0, job.images.length - 2),
         facingImage,
         barcodeImage,
-        images: job.images.map(({ imageUri }) => ({
+        images: job.images.slice(2).map(({ imageUri }) => ({
           uri: imageUri,
           name: String(imageUri).split('/').pop(),
           type: 'image/jpeg',
         })),
         attempt: job.attempts,
       });
-      const response = await fetch(COMPETITOR_REGISTER_URL, { method: 'POST', body: formData });
+      const response = await fetch(COMPETITOR_IMAGES_URL, { method: 'POST', body: formData });
       const responseBody = await response.text();
-      console.info('[IR SDK][Competitor Existing GTIN] register_sku response', {
-        url: COMPETITOR_REGISTER_URL,
+      console.info('[IR SDK][Competitor Images] addSkuImagesOrGtin response', {
+        url: COMPETITOR_IMAGES_URL,
         gtin: job.gtin,
         httpStatus: response.status,
         ok: response.ok,
         body: responseBody,
       });
       if (!response.ok) {
-        throw new Error(`Registering existing GTIN images failed with HTTP ${response.status}${responseBody ? `: ${responseBody}` : '.'}`);
+        throw new Error(`Adding GTIN images failed with HTTP ${response.status}${responseBody ? `: ${responseBody}` : '.'}`);
       }
       if (responseBody) {
         try {
@@ -419,7 +423,7 @@ async function processCompetitorJob(
               sub_brand_id?: string | number;
             };
           };
-          if (parsed.success === false) throw new Error(parsed.message || 'Existing GTIN image registration failed.');
+          if (parsed.success === false) throw new Error(parsed.message || 'Adding GTIN images failed.');
           productDetails = {
             productName: String(parsed.product_slug || ''),
             skuId: String(parsed.sku_id ?? ''),
@@ -429,7 +433,7 @@ async function processCompetitorJob(
             subBrandId: String(parsed.resolved_hierarchy?.sub_brand_id ?? ''),
           };
         } catch (error) {
-          if (error instanceof SyntaxError) throw new Error('Existing GTIN image registration returned invalid JSON.');
+          if (error instanceof SyntaxError) throw new Error('Adding GTIN images returned invalid JSON.');
           throw error;
         }
       }
@@ -452,7 +456,7 @@ async function processCompetitorJob(
   }
 }
 
-/** Persist competitor photos locally; register_sku performs the final upload. */
+/** Persist competitor photos locally; the addSkuImagesOrGtin API handles image upload. */
 export async function uploadCompetitorImages(
   images: AuditResult[],
   options: SessionUploadOptions,

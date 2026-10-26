@@ -14,10 +14,12 @@ export function BarcodeScannerScreen({
   onScanned,
   onClose,
   gtinListUrl,
+  gtinProjectId,
 }: {
   onScanned: (gtin: string, existing?: boolean) => void;
   onClose: () => void;
   gtinListUrl?: string;
+  gtinProjectId?: string;
 }) {
   const device = useCameraDevice('back');
   const { hasPermission, requestPermission } = useCameraPermission();
@@ -32,7 +34,11 @@ export function BarcodeScannerScreen({
   const validateScannedGtin = async (value: string) => {
     setChecking(true);
     try {
-      const result = await checkCompetitorGtinExists(value, gtinListUrl);
+      const result = await checkCompetitorGtinExists(
+        value,
+        gtinListUrl,
+        gtinProjectId
+      );
       if (result.exists) {
         setDuplicateGtin(value);
         return;

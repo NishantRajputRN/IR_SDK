@@ -328,7 +328,7 @@ static NSDictionary *IRFindHorizontalOverlap(
                                            scale:image.scale
                                      orientation:image.imageOrientation];
     CGImageRelease(croppedRef);
-    NSData *jpeg = UIImageJPEGRepresentation(cropped, 0.92);
+    NSData *jpeg = UIImageJPEGRepresentation(cropped, 1.0);
     NSString *filename = [NSString stringWithFormat:@"ir-crop-%@.jpg", NSUUID.UUID.UUIDString];
     NSString *destination = [NSTemporaryDirectory() stringByAppendingPathComponent:filename];
     if (![jpeg writeToFile:destination atomically:YES]) {

@@ -273,7 +273,7 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
       val cropped = Bitmap.createBitmap(source, left, top, cropWidth, cropHeight)
       val output = File(reactApplicationContext.cacheDir, "ir-crop-${UUID.randomUUID()}.jpg")
       FileOutputStream(output).use { stream ->
-        cropped.compress(Bitmap.CompressFormat.JPEG, 92, stream)
+        cropped.compress(Bitmap.CompressFormat.JPEG, 100, stream)
       }
       if (cropped !== source) cropped.recycle()
       source.recycle()
