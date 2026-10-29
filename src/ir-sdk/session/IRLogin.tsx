@@ -293,6 +293,7 @@ export function IRSessionHost() {
   const [showCloseConfirmation, setShowCloseConfirmation] = useState(false);
   const [competitorGtin, setCompetitorGtin] = useState('');
   const [competitorExistingGtin, setCompetitorExistingGtin] = useState(false);
+  const [competitorBarcodeImageUri, setCompetitorBarcodeImageUri] = useState('');
   const [session, setSession] = useState<ActiveSession | undefined>(() =>
     pendingSession
       ? { id: pendingSession.id, options: pendingSession.options }
@@ -330,6 +331,7 @@ export function IRSessionHost() {
     hasCapturedImage.current = false;
     setCompetitorGtin('');
     setCompetitorExistingGtin(false);
+    setCompetitorBarcodeImageUri('');
     setShowCloseConfirmation(false);
   }, [session?.id]);
 
@@ -452,17 +454,43 @@ export function IRSessionHost() {
       <View style={styles.fullScreenModal}>
         {session?.options.competitor_mode && !competitorGtin ? (
           <BarcodeScannerScreen
-            onScanned={(gtin, existing) => {
+            onScanned={(gtin, existing, barcodeImageUri) => {
               setCompetitorExistingGtin(Boolean(existing));
               setCompetitorGtin(gtin);
+              setCompetitorBarcodeImageUri(barcodeImageUri || '');
+              const barcodeImage: AuditResult | undefined = barcodeImageUri
+                ? {
+                    imageUri: barcodeImageUri,
+                    orientation:
+                      session.options.capture_orientation ?? 'portrait',
+                    imageRole: 'barcode',
+                    metadata: {
+                      storeName: getShopName(),
+                      shelfType: session.options.shelf_type,
+                      imageCounter: 0,
+                      barcode: gtin,
+                      captureMode: 'product-front-back',
+                    },
+                  }
+                : undefined;
+              capturedImages.current = barcodeImage ? [barcodeImage] : [];
+              hasCapturedImage.current = Boolean(barcodeImage);
             }}
             onClose={requestCloseSession}
             gtinListUrl={session.options.competitor_gtin_list_url}
             gtinProjectId={session.options.competitor_gtin_project_id}
+            capturedGtins={session.options.competitor_captured_gtins}
           />
         ) : session ? (
           <AuditSDK
             key={session.id}
+            initialCapturedImages={
+              competitorBarcodeImageUri
+                ? capturedImages.current.filter(
+                    (image) => image.imageRole === 'barcode'
+                  )
+                : undefined
+            }
             metadata={{
               storeName: getShopName(),
               shelfType: session.options.shelf_type,

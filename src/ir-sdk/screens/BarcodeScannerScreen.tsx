@@ -15,23 +15,37 @@ export function BarcodeScannerScreen({
   onClose,
   gtinListUrl,
   gtinProjectId,
+  capturedGtins = [],
 }: {
-  onScanned: (gtin: string, existing?: boolean) => void;
+  onScanned: (
+    gtin: string,
+    existing?: boolean,
+    barcodeImageUri?: string
+  ) => void;
   onClose: () => void;
   gtinListUrl?: string;
   gtinProjectId?: string;
+  capturedGtins?: string[];
 }) {
   const device = useCameraDevice('back');
+  const camera = useRef<Camera>(null);
   const { hasPermission, requestPermission } = useCameraPermission();
   const handled = useRef(false);
   const [checking, setChecking] = useState(false);
   const [duplicateGtin, setDuplicateGtin] = useState('');
   const [scanError, setScanError] = useState('');
   const [pendingGtin, setPendingGtin] = useState('');
+  const [pendingGtinExists, setPendingGtinExists] = useState(false);
   const [manualGtin, setManualGtin] = useState('');
   const [manualEntryVisible, setManualEntryVisible] = useState(false);
+  const [pendingBarcodeImageUri, setPendingBarcodeImageUri] = useState('');
+  const [duplicateBarcodeImageUri, setDuplicateBarcodeImageUri] = useState('');
+  const [barcodeCapturePending, setBarcodeCapturePending] = useState(false);
 
-  const validateScannedGtin = async (value: string) => {
+  const validateScannedGtin = async (
+    value: string,
+    barcodeImageUri?: string
+  ) => {
     setChecking(true);
     try {
       const result = await checkCompetitorGtinExists(
@@ -40,10 +54,11 @@ export function BarcodeScannerScreen({
         gtinProjectId
       );
       if (result.exists) {
+        setDuplicateBarcodeImageUri(barcodeImageUri || '');
         setDuplicateGtin(value);
         return;
       }
-      onScanned(value);
+      onScanned(value, false, barcodeImageUri);
     } catch (error) {
       console.error('[IR SDK][Competitor GTIN] Validation failed', error);
       handled.current = false;
@@ -54,15 +69,25 @@ export function BarcodeScannerScreen({
 
   const scanAnotherProduct = () => {
     setDuplicateGtin('');
+    setDuplicateBarcodeImageUri('');
+    setPendingBarcodeImageUri('');
+    setPendingGtin('');
+    setPendingGtinExists(false);
     handled.current = false;
   };
 
-  const captureMoreImages = () => onScanned(duplicateGtin, true);
+  const captureMoreImages = () =>
+    onScanned(duplicateGtin, true, duplicateBarcodeImageUri || undefined);
 
   const confirmScannedBarcode = () => {
     const value = pendingGtin;
     setPendingGtin('');
-    void validateScannedGtin(value);
+    if (pendingGtinExists) {
+      setDuplicateBarcodeImageUri(pendingBarcodeImageUri);
+      setDuplicateGtin(value);
+      return;
+    }
+    onScanned(value, false, pendingBarcodeImageUri || undefined);
   };
 
   const editScannedBarcode = () => {
@@ -83,7 +108,66 @@ export function BarcodeScannerScreen({
     }
     setScanError('');
     setManualEntryVisible(false);
-    void validateScannedGtin(value);
+    void validateScannedGtin(value, pendingBarcodeImageUri || undefined);
+  };
+
+  const captureBarcodePhoto = async (gtin: string) => {
+    setBarcodeCapturePending(true);
+    try {
+      const photo = await camera.current?.takePhoto({
+        flash: 'off',
+        enableShutterSound: false,
+      });
+      if (!photo) return;
+      setPendingBarcodeImageUri(`file://${photo.path}`);
+      console.info('[IR SDK][Competitor GTIN] Barcode photo captured', {
+        gtin,
+        width: photo.width,
+        height: photo.height,
+      });
+    } catch (error) {
+      console.warn(
+        '[IR SDK][Competitor GTIN] Automatic barcode photo capture failed',
+        error
+      );
+    } finally {
+      setBarcodeCapturePending(false);
+    }
+  };
+
+  const checkGtinThenCapture = async (gtin: string) => {
+    setChecking(true);
+    const normalizedGtin = String(gtin || '').trim();
+    const existsInCapturedProducts = capturedGtins.some(
+      (capturedGtin) => String(capturedGtin || '').trim() === normalizedGtin
+    );
+    let existsInMasterList = false;
+    try {
+      const result = await checkCompetitorGtinExists(
+        normalizedGtin,
+        gtinListUrl,
+        gtinProjectId
+      );
+      existsInMasterList = result.exists;
+      console.info('[IR SDK][Competitor GTIN] Pre-capture check', {
+        gtin: normalizedGtin,
+        existsInCapturedProducts,
+        existsInMasterList,
+        source: result.source,
+      });
+    } catch (error) {
+      console.warn('[IR SDK][Competitor GTIN] Master-list pre-capture check failed', {
+        gtin: normalizedGtin,
+        existsInCapturedProducts,
+        error,
+      });
+    } finally {
+      setChecking(false);
+    }
+
+    setPendingGtinExists(existsInCapturedProducts || existsInMasterList);
+    setPendingGtin(normalizedGtin);
+    await captureBarcodePhoto(normalizedGtin);
   };
 
   const codeScanner = useCodeScanner({
@@ -110,7 +194,7 @@ export function BarcodeScannerScreen({
       }
       setScanError('');
       handled.current = true;
-      setPendingGtin(value);
+      void checkGtinThenCapture(value);
     },
   });
 
@@ -133,9 +217,11 @@ export function BarcodeScannerScreen({
   return (
     <View style={styles.page}>
       <Camera
+        ref={camera}
         style={StyleSheet.absoluteFill}
         device={device}
         isActive
+        photo
         codeScanner={codeScanner}
       />
       <View style={styles.scrim} />
@@ -155,7 +241,7 @@ export function BarcodeScannerScreen({
       <View style={styles.hintCard}>
         <Text style={styles.hintTitle}>Place barcode inside the frame</Text>
         <Text style={scanError ? styles.scanErrorText : styles.hintText}>
-          {scanError || 'Images can be captured continuously after detection.'}
+          {scanError || 'A barcode photo is captured automatically after scanning.'}
         </Text>
       </View>
       {checking && (
@@ -166,17 +252,31 @@ export function BarcodeScannerScreen({
           </View>
         </View>
       )}
-      {!!pendingGtin && (
+      {!!pendingGtin && barcodeCapturePending && (
+        <View style={styles.validationOverlay}>
+          <View style={styles.validationCard}>
+            <ActivityIndicator size="large" color="#168fbe" />
+            <Text style={styles.validationTitle}>Capturing barcode photo…</Text>
+          </View>
+        </View>
+      )}
+      {!!pendingGtin && !barcodeCapturePending && (
         <View style={styles.validationOverlay}>
           <View style={styles.duplicateCard}>
             <Text style={styles.confirmationEyebrow}>BARCODE DETECTED</Text>
             <Text style={styles.confirmationNumber}>{pendingGtin}</Text>
             <Text style={styles.duplicateText}>Is this barcode number correct?</Text>
             <View style={styles.confirmationActions}>
-              <Pressable style={[styles.confirmationButton, styles.noButton]} onPress={editScannedBarcode}>
+              <Pressable
+                style={[styles.confirmationButton, styles.noButton]}
+                onPress={editScannedBarcode}
+              >
                 <Text style={styles.noButtonText}>No</Text>
               </Pressable>
-              <Pressable style={[styles.confirmationButton, styles.yesButton]} onPress={confirmScannedBarcode}>
+              <Pressable
+                style={[styles.confirmationButton, styles.yesButton]}
+                onPress={confirmScannedBarcode}
+              >
                 <Text style={styles.primaryButtonText}>Yes, confirm</Text>
               </Pressable>
             </View>

@@ -44,6 +44,9 @@ export type SessionUploadOptions = {
   category_name: string;
   sub_category?: string;
   shelf_type: string;
+  /** Optional capture location supplied by the host app when available. */
+  latitude?: string | number;
+  longitude?: string | number;
   /** JSON string containing the host SKU facing values for this capture session. */
   facing_count?: string;
   /** Return durable local image URIs without starting the session upload API. */
@@ -66,6 +69,8 @@ export type SessionUploadOptions = {
   competitor_gtin_list_url?: string;
   /** Project whose GTIN list should be used during scan confirmation. */
   competitor_gtin_project_id?: string;
+  /** GTINs already present in the host app's captured-products list. */
+  competitor_captured_gtins?: string[];
 };
 
 type StoredSessionOrientations = Record<string, CaptureOrientation>;
@@ -357,15 +362,23 @@ async function processCompetitorJob(
       formData.append('gtin', job.gtin);
       formData.append('project_id', String(job.options.project_id || ''));
       formData.append('created_by', String(job.options.user_id || ''));
-      job.images.slice(2).forEach(({ imageUri }, index) => {
+      const hasImageRoles = job.images.some((image) => image.imageRole);
+      const facingImage =
+        job.images.find((image) => image.imageRole === 'facing')?.imageUri ??
+        job.images[0]?.imageUri;
+      const barcodeImage =
+        job.images.find((image) => image.imageRole === 'barcode')?.imageUri ??
+        job.images[1]?.imageUri;
+      const additionalImages = hasImageRoles
+        ? job.images.filter((image) => image.imageRole === 'additional')
+        : job.images.slice(2);
+      additionalImages.forEach(({ imageUri }, index) => {
         formData.append('images', {
           uri: imageUri,
           name: String(imageUri).split('/').pop() || `competitor-extra-${index + 1}.jpg`,
           type: 'image/jpeg',
         } as never);
       });
-      const facingImage = job.images[0]?.imageUri;
-      const barcodeImage = job.images[1]?.imageUri;
       if (facingImage) {
         formData.append('facingimage', {
           uri: facingImage,
@@ -387,10 +400,10 @@ async function processCompetitorJob(
         project_id: job.options.project_id,
         created_by: job.options.user_id,
         imageCount: job.images.length,
-        additionalImageCount: Math.max(0, job.images.length - 2),
+        additionalImageCount: additionalImages.length,
         facingImage,
         barcodeImage,
-        images: job.images.slice(2).map(({ imageUri }) => ({
+        images: additionalImages.map(({ imageUri }) => ({
           uri: imageUri,
           name: String(imageUri).split('/').pop(),
           type: 'image/jpeg',
@@ -622,6 +635,39 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
     const accessToken = await getSDKAccessToken();
     if (!authSession) throw new Error('IR SDK is not initialized.');
     const confirmUrl = `${authSession.apiBaseUrl}/uploads/confirm`;
+    let metadataValues: Record<string, unknown> = {};
+    try {
+      const parsedMetadata = JSON.parse(job.options.metadata) as unknown;
+      if (
+        parsedMetadata &&
+        typeof parsedMetadata === 'object' &&
+        !Array.isArray(parsedMetadata)
+      ) {
+        metadataValues = parsedMetadata as Record<string, unknown>;
+      }
+    } catch {
+      // Metadata is optional for per-image fields; continue with empty values.
+    }
+    const coordinateString = (value: unknown): string | undefined => {
+      if (typeof value !== 'string' && typeof value !== 'number') {
+        return undefined;
+      }
+      const normalized = String(value).trim();
+      if (!normalized || !Number.isFinite(Number(normalized))) return undefined;
+      return normalized;
+    };
+    const latitude = coordinateString(
+      job.options.latitude ?? metadataValues.latitude ?? metadataValues.Latitude
+    );
+    const longitude = coordinateString(
+      job.options.longitude ??
+        metadataValues.longitude ??
+        metadataValues.Longitude
+    );
+    const overlapPercent = Math.max(
+      0,
+      Math.min(100, Number(job.options.overlap_guide_percent ?? 30))
+    );
     const confirmBody = {
       batch_id: batch.batch_id,
       facing_count: job.options.facing_count || '[]',
@@ -636,7 +682,36 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
       category_name: job.options.category_name,
       sub_category: job.options.sub_category,
       shelf_type: job.options.shelf_type,
-      images_list: batch.uploads.map(({ object_key }) => ({ object_key })),
+      images_list: batch.uploads.map(({ object_key }, index) => {
+        const image = job.images[index];
+        const direction = image?.captureMetadata?.direction;
+        const overlapValues = {
+          left: direction === 'right' ? overlapPercent : 0,
+          right: direction === 'left' ? overlapPercent : 0,
+          top: direction === 'down' ? overlapPercent : 0,
+          bottom: 0,
+        };
+        return {
+          object_key,
+          ...(latitude !== undefined ? { latitude } : {}),
+          ...(longitude !== undefined ? { longitude } : {}),
+          zoom_level: String(image?.captureMetadata?.zoomLevel ?? 1),
+          app_timestamp: image?.captureMetadata?.appTimestamp ?? job.createdAt,
+          crop_coordinates: JSON.stringify(
+            image?.crop ?? { x: 0, y: 0, width: 1, height: 1 }
+          ),
+          // The DB procedure stores this flag as SMALLINT (0/1), not boolean.
+          last_image_flag: index === job.images.length - 1 ? '1' : '0',
+          overlap_values: JSON.stringify(overlapValues),
+          dimension: image?.captureMetadata
+            ? `${image.captureMetadata.width}x${image.captureMetadata.height}`
+            : '',
+          seq_no: String(index + 1),
+          orientation:
+            image?.orientation ?? job.options.capture_orientation ?? '',
+          position: String(index + 1),
+        };
+      }),
     };
     console.info('[IR SDK][Session Upload] Confirm API request', {
       url: confirmUrl,

@@ -39,6 +39,7 @@ export type { SDKAuthConfig, SDKAuthSession } from './services/auth';
 export type {
   AuditStep,
   AuditResult,
+  AuditImageRole,
   AuditSDKConfig,
 } from './context/AuditContext';
 export type {

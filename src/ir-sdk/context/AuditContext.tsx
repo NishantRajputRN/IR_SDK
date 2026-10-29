@@ -16,6 +16,7 @@ import type {
 
 export type AuditStep = 'orientation' | 'camera' | 'crop' | 'blur' | 'review';
 export type CaptureDirection = 'left' | 'right' | 'down';
+export type AuditImageRole = 'facing' | 'barcode' | 'additional';
 type CapturePattern = 'horizontal-continuous' | 'down-grid';
 
 export type AuditResult = {
@@ -23,11 +24,22 @@ export type AuditResult = {
   orientation: CaptureOrientation;
   crop?: CropRect;
   blur?: BlurResult;
+  imageRole?: AuditImageRole;
+  captureMetadata?: {
+    appTimestamp: string;
+    width: number;
+    height: number;
+    zoomLevel: number;
+    direction?: CaptureDirection;
+  };
   metadata: AuditMetadata;
 };
 
+export type CapturedPhotoMetadata = NonNullable<AuditResult['captureMetadata']>;
+
 export type AuditSDKConfig = {
   metadata?: Partial<AuditMetadata>;
+  initialCapturedImages?: AuditResult[];
   initialOrientation?: CaptureOrientation;
   uploadUrl?: string;
   onComplete?: (result: AuditResult) => void;
@@ -43,6 +55,7 @@ type AuditState = {
   orientation: CaptureOrientation;
   orientationSelected: boolean;
   imageUri?: string;
+  captureMetadata?: CapturedPhotoMetadata;
   crop?: CropRect;
   blur?: BlurResult;
   metadata: AuditMetadata;
@@ -55,10 +68,11 @@ type AuditContextValue = AuditState & {
   capturedImages: AuditResult[];
   captureDirection?: CaptureDirection;
   captureFlowLocked: boolean;
+  overlapGuideImageUri?: string;
   uploadUrl: string;
   setOrientation: (orientation: CaptureOrientation) => void;
   setCaptureDirection: (direction: CaptureDirection) => void;
-  setImage: (uri: string) => void;
+  setImage: (uri: string, captureMetadata?: CapturedPhotoMetadata) => void;
   replaceImage: (uri: string) => void;
   setCrop: (crop: CropRect) => void;
   setBlur: (blur: BlurResult) => void;
@@ -88,6 +102,7 @@ const AuditContext = createContext<AuditContextValue | null>(null);
 export function AuditProvider({
   children,
   metadata,
+  initialCapturedImages,
   initialOrientation,
   uploadUrl = 'https://example.com/api/shelf-audits',
   onComplete,
@@ -105,13 +120,18 @@ export function AuditProvider({
     uploadStatus: 'idle',
     uploadProgress: 0,
   });
-  const [capturedImages, setCapturedImages] = useState<AuditResult[]>([]);
+  const [capturedImages, setCapturedImages] = useState<AuditResult[]>(
+    () => initialCapturedImages ?? []
+  );
   const [captureDirection, setCaptureDirection] = useState<CaptureDirection>();
-  const [sideDirection, setSideDirection] = useState<Extract<CaptureDirection, 'left' | 'right'>>();
+  const [sideDirection, setSideDirection] =
+    useState<Extract<CaptureDirection, 'left' | 'right'>>();
   const [capturePattern, setCapturePattern] = useState<CapturePattern>();
   const [initialDownImageCount, setInitialDownImageCount] = useState(0);
   const [columnDownImageCount, setColumnDownImageCount] = useState(0);
   const [downImagesPerColumn, setDownImagesPerColumn] = useState<number>();
+  const [currentStackImageUris, setCurrentStackImageUris] = useState<string[]>([]);
+  const [previousStackImageUris, setPreviousStackImageUris] = useState<string[]>([]);
 
   const selectCaptureDirection = useCallback(
     (direction: CaptureDirection) => {
@@ -122,17 +142,35 @@ export function AuditProvider({
       const selectedPattern =
         capturePattern ??
         (direction === 'down' ? 'down-grid' : 'horizontal-continuous');
-      if (!capturePattern) setCapturePattern(selectedPattern);
+      if (!capturePattern) {
+        setCapturePattern(selectedPattern);
+        if (selectedPattern === 'down-grid') {
+          // The first captured frame is the top of the first vertical stack.
+          setCurrentStackImageUris(
+            capturedImages.map(({ imageUri }) => imageUri)
+          );
+        }
+      }
 
       if (direction === 'left' || direction === 'right') {
         setSideDirection(direction);
         if (selectedPattern === 'down-grid') {
           setDownImagesPerColumn(Math.max(1, initialDownImageCount));
+          // Keep the complete previous vertical stack available as a row-by-row
+          // ghost guide while the next stack is captured.
+          setPreviousStackImageUris(currentStackImageUris);
+          setCurrentStackImageUris([]);
         }
       }
       setCaptureDirection(direction);
     },
-    [capturePattern, initialDownImageCount, sideDirection]
+    [
+      capturedImages,
+      capturePattern,
+      currentStackImageUris,
+      initialDownImageCount,
+      sideDirection,
+    ]
   );
 
   const setOrientation = useCallback((orientation: CaptureOrientation) => {
@@ -144,10 +182,11 @@ export function AuditProvider({
   }, []);
 
   const setImage = useCallback(
-    (imageUri: string) => {
+    (imageUri: string, captureMetadata?: CapturedPhotoMetadata) => {
       setState((current) => ({
         ...current,
         imageUri,
+        captureMetadata,
         crop: undefined,
         blur: undefined,
         uploadStatus: 'idle',
@@ -209,13 +248,30 @@ export function AuditProvider({
         orientation: overrides?.orientation ?? state.orientation,
         crop: overrides?.crop ?? state.crop,
         blur: overrides?.blur ?? state.blur,
+        imageRole:
+          overrides?.imageRole ??
+          (state.metadata.captureMode === 'product-front-back'
+            ? capturedImages.some((image) => image.imageRole === 'facing')
+              ? capturedImages.some((image) => image.imageRole === 'barcode')
+                ? 'additional'
+                : 'barcode'
+              : 'facing'
+            : undefined),
+        captureMetadata: overrides?.captureMetadata ?? state.captureMetadata,
         metadata: overrides?.metadata ?? state.metadata,
       };
+      const nextStackImageUris =
+        capturePattern === 'down-grid'
+          ? [...currentStackImageUris, result.imageUri]
+          : currentStackImageUris;
       setCapturedImages((current) =>
         current.some((image) => image.imageUri === result.imageUri)
           ? current
           : [...current, result]
       );
+      if (capturePattern === 'down-grid') {
+        setCurrentStackImageUris(nextStackImageUris);
+      }
       if (capturePattern === 'horizontal-continuous' && sideDirection) {
         // Left-first and right-first sessions retain the original behavior:
         // keep showing the chosen side after every captured image.
@@ -225,6 +281,8 @@ export function AuditProvider({
           const nextDownCount = columnDownImageCount + 1;
           if (nextDownCount >= downImagesPerColumn) {
             setColumnDownImageCount(0);
+            setPreviousStackImageUris(nextStackImageUris);
+            setCurrentStackImageUris([]);
             setCaptureDirection(sideDirection);
           } else {
             setColumnDownImageCount(nextDownCount);
@@ -257,6 +315,8 @@ export function AuditProvider({
       captureDirection,
       capturePattern,
       columnDownImageCount,
+      currentStackImageUris,
+      capturedImages,
       downImagesPerColumn,
       onComplete,
       sideDirection,
@@ -274,6 +334,15 @@ export function AuditProvider({
       capturedImages,
       captureDirection,
       captureFlowLocked: Boolean(sideDirection),
+      overlapGuideImageUri:
+        capturePattern === 'down-grid' && previousStackImageUris.length > 0
+          ? previousStackImageUris[
+              Math.min(
+                currentStackImageUris.length,
+                previousStackImageUris.length - 1
+              )
+            ]
+          : undefined,
       uploadUrl,
       setOrientation,
       setCaptureDirection: selectCaptureDirection,
@@ -295,6 +364,9 @@ export function AuditProvider({
       state,
       capturedImages,
       captureDirection,
+      capturePattern,
+      currentStackImageUris,
+      previousStackImageUris,
       sideDirection,
       uploadUrl,
       setOrientation,
