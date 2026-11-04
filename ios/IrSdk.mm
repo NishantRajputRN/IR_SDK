@@ -1,5 +1,6 @@
 #import "IrSdk.h"
 #import <CoreImage/CoreImage.h>
+#import <ImageIO/ImageIO.h>
 #import <UIKit/UIKit.h>
 #include <vector>
 
@@ -94,6 +95,100 @@ static NSDictionary *IRFindHorizontalOverlap(
     NSNumber *result = @(a * b);
 
     return result;
+}
+
+- (void)ensureExifOrientation:(NSString *)uri
+                  orientation:(NSString *)orientation
+                      resolve:(RCTPromiseResolveBlock)resolve
+                       reject:(RCTPromiseRejectBlock)reject
+{
+  @autoreleasepool {
+    NSURL *sourceURL = [NSURL URLWithString:uri];
+    if (!sourceURL.isFileURL) sourceURL = [NSURL fileURLWithPath:uri];
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)sourceURL, NULL);
+    if (source == nil) {
+      reject(@"E_EXIF_ORIENTATION", @"Unable to read captured image", nil);
+      return;
+    }
+
+    NSDictionary *sourceProperties = (__bridge_transfer NSDictionary *)
+      CGImageSourceCopyPropertiesAtIndex(source, 0, NULL);
+    NSNumber *currentTag = sourceProperties[(NSString *)kCGImagePropertyOrientation];
+    NSInteger tag = currentTag.integerValue;
+    if (currentTag != nil && tag >= 1 && tag <= 8) {
+      CFRelease(source);
+      resolve(currentTag);
+      return;
+    }
+
+    NSInteger pixelWidth = [sourceProperties[(NSString *)kCGImagePropertyPixelWidth] integerValue];
+    NSInteger pixelHeight = [sourceProperties[(NSString *)kCGImagePropertyPixelHeight] integerValue];
+    if (pixelWidth <= 0 || pixelHeight <= 0) {
+      CFRelease(source);
+      reject(@"E_EXIF_ORIENTATION", @"Unable to read captured image dimensions", nil);
+      return;
+    }
+
+    BOOL pixelsAreLandscape = pixelWidth > pixelHeight;
+    NSInteger resolvedTag = [orientation isEqualToString:@"landscape"]
+      ? (pixelsAreLandscape ? 1 : 6)
+      : (pixelsAreLandscape ? 8 : 1);
+    CFRelease(source);
+
+    NSError *readError = nil;
+    NSData *sourceData = [NSData dataWithContentsOfURL:sourceURL
+                                               options:NSDataReadingMappedIfSafe
+                                                 error:&readError];
+    if (sourceData.length < 2) {
+      reject(@"E_EXIF_ORIENTATION", readError.localizedDescription ?: @"Captured image is empty", readError);
+      return;
+    }
+    const uint8_t *jpegBytes = (const uint8_t *)sourceData.bytes;
+    if (jpegBytes[0] != 0xFF || jpegBytes[1] != 0xD8) {
+      reject(@"E_EXIF_ORIENTATION", @"Captured image is not a JPEG", nil);
+      return;
+    }
+
+    // Insert a minimal EXIF APP1 segment after JPEG SOI. This adds the standard
+    // TIFF Orientation tag without decoding or re-encoding any image pixels.
+    const uint8_t app1Header[] = { 0xFF, 0xE1, 0x00, 0x22 };
+    const uint8_t exifTiffPayload[] = {
+      'E', 'x', 'i', 'f', 0x00, 0x00,
+      'I', 'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00,
+      0x01, 0x00,
+      0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00,
+      (uint8_t)resolvedTag, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00
+    };
+    NSMutableData *imageData = [sourceData mutableCopy];
+    [imageData replaceBytesInRange:NSMakeRange(2, 0)
+                         withBytes:app1Header
+                            length:sizeof(app1Header)];
+    [imageData replaceBytesInRange:NSMakeRange(6, 0)
+                         withBytes:exifTiffPayload
+                            length:sizeof(exifTiffPayload)];
+
+    NSError *writeError = nil;
+    NSURL *temporaryURL = [sourceURL.URLByDeletingLastPathComponent
+      URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.jpg", NSUUID.UUID.UUIDString]];
+    if (![imageData writeToURL:temporaryURL options:NSDataWritingAtomic error:&writeError]) {
+      reject(@"E_EXIF_ORIENTATION", writeError.localizedDescription, writeError);
+      return;
+    }
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSURL *resultURL = nil;
+    if (![fileManager replaceItemAtURL:sourceURL
+                         withItemAtURL:temporaryURL
+                        backupItemName:nil
+                               options:0
+                      resultingItemURL:&resultURL
+                                 error:&writeError]) {
+      [fileManager removeItemAtURL:temporaryURL error:nil];
+      reject(@"E_EXIF_ORIENTATION", writeError.localizedDescription, writeError);
+      return;
+    }
+    resolve(@(resolvedTag));
+  }
 }
 
 - (void)persistFile:(NSString *)uri

@@ -22,6 +22,23 @@ import { useAlignment } from '../hooks/useAlignment';
 import { useAudit } from '../context/AuditContext';
 import { captureShelfPhoto } from '../camera/capture';
 
+function toLocalIsoTimestamp(date: Date) {
+  const pad = (value: number, length = 2) =>
+    String(value).padStart(length, '0');
+  const offsetMinutes = -date.getTimezoneOffset();
+  const offsetSign = offsetMinutes >= 0 ? '+' : '-';
+  const absoluteOffset = Math.abs(offsetMinutes);
+  const timezoneOffset = `${offsetSign}${pad(
+    Math.floor(absoluteOffset / 60)
+  )}:${pad(absoluteOffset % 60)}`;
+
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}` +
+    timezoneOffset
+  );
+}
+
 function alignmentInstruction(
   horizontalGuidance: 'left' | 'right' | 'steady',
   verticalGuidance: 'up' | 'down' | 'steady'
@@ -65,6 +82,11 @@ export function CameraScreen() {
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string>();
   const [deviceOrientation, setDeviceOrientation] = useState<OrientationType>();
+  const [cameraViewport, setCameraViewport] = useState<{
+    width: number;
+    height: number;
+    landscape: boolean;
+  }>();
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
   const device = devices.find((item) => item.position === 'back') ?? devices[0];
@@ -89,7 +111,9 @@ export function CameraScreen() {
   const ghostImageUri = overlapGuideImageUri ?? previousImageUri;
   const isProductFrontBackCapture =
     metadata.captureMode === 'product-front-back';
-  const requiredImageCount = isProductFrontBackCapture ? 2 : 1;
+  // The scanner already captured and tagged the barcode photo. Only one
+  // camera capture (the product facing) is required after the scanner step.
+  const requiredImageCount = 1;
   const directionRequired = Boolean(
     !isProductFrontBackCapture && previousImageUri && !captureDirection
   );
@@ -106,46 +130,104 @@ export function CameraScreen() {
         ? 'Capture product backside/barcode image'
         : 'Capture additional product images or upload'
     : '';
-  const ghostPercent = isLandscape ? 12 : 20;
+  const canUpload = isProductFrontBackCapture
+    ? hasBarcodeImage && hasFacingImage
+    : capturedImages.length >= requiredImageCount;
+  const ghostPercent = 20;
   const previewHeight = isLandscape ? height : Math.max(360, height - 227);
-  const formatWidth = format?.videoWidth ?? format?.photoWidth ?? width;
-  const formatHeight = format?.videoHeight ?? format?.photoHeight ?? height;
+  const landscapeControlsWidth = 76;
+  const landscapeControlsRight = 20 + insets.right;
+  // Let the preview tuck underneath the control rail to reduce the
+  // black gap next to the shutter while keeping the controls above the image.
+  const landscapeCameraRight =
+    landscapeControlsWidth + landscapeControlsRight - 96;
+  const measuredLandscapeViewport =
+    cameraViewport?.landscape === true ? cameraViewport : undefined;
+  const landscapeCameraWidth = Math.max(
+    1,
+    measuredLandscapeViewport?.width ?? width - landscapeCameraRight
+  );
+  const landscapeCameraHeight = Math.max(
+    1,
+    measuredLandscapeViewport?.height ?? height
+  );
+  // This camera enables photo only. Its native preview follows the photo
+  // aspect ratio, so use that same ratio to exclude the black side bars.
+  const formatWidth = format?.photoWidth ?? format?.videoWidth ?? width;
+  const formatHeight = format?.photoHeight ?? format?.videoHeight ?? height;
   const landscapePreviewAspect =
     Math.max(formatWidth, formatHeight) /
     Math.max(1, Math.min(formatWidth, formatHeight));
   const landscapePreviewWidth = Math.min(
-    width,
-    height * landscapePreviewAspect
+    landscapeCameraWidth,
+    landscapeCameraHeight * landscapePreviewAspect
   );
   const landscapePreviewHeight = Math.min(
-    height,
-    width / landscapePreviewAspect
+    landscapeCameraHeight,
+    landscapeCameraWidth / landscapePreviewAspect
   );
-  const landscapePreviewLeft = (width - landscapePreviewWidth) / 2;
-  const landscapePreviewTop = (height - landscapePreviewHeight) / 2;
+  const landscapePreviewLeft =
+    (landscapeCameraWidth - landscapePreviewWidth) / 2;
+  const landscapePreviewTop =
+    (landscapeCameraHeight - landscapePreviewHeight) / 2;
+  const landscapeVisibleWidth = Math.max(
+    1,
+    Math.min(
+      landscapeCameraWidth,
+      width - landscapeControlsRight - landscapeControlsWidth
+    )
+  );
+  const landscapeVisiblePreviewLeft = Math.min(
+    landscapeVisibleWidth,
+    landscapePreviewLeft
+  );
+  const landscapeVisiblePreviewRight = Math.max(
+    landscapeVisiblePreviewLeft,
+    Math.min(
+      landscapeVisibleWidth,
+      landscapePreviewLeft + landscapePreviewWidth
+    )
+  );
+  const landscapeVisiblePreviewWidth = Math.max(
+    1,
+    landscapeVisiblePreviewRight - landscapeVisiblePreviewLeft
+  );
+  const landscapeGhostStripWidth =
+    landscapeVisiblePreviewWidth * (ghostPercent / 100);
+  // Anchor side strips to the visible photo edges. The shared preview
+  // clip keeps them off the black bars while retaining full preview scale.
+  // Match the live preview's full image scale; reveal only its bottom
+  // overlap at the top of the next capture, inside the existing preview clip.
+  const landscapeTopGhostWidth = landscapePreviewWidth;
+  const landscapeTopGhostHeight = landscapePreviewHeight;
+  const landscapeTopGhostVisibleHeight = ghostPercent / 100;
+  const landscapeTopGhostLeft =
+    landscapePreviewLeft - landscapeVisiblePreviewLeft;
+  const landscapeGhostLeft =
+    captureDirection === 'left'
+      ? landscapeVisiblePreviewWidth - landscapeGhostStripWidth
+      : 0;
 
   const ghostContainerStyle = isLandscape
     ? captureDirection === 'left'
       ? {
-          left:
-            landscapePreviewLeft +
-            landscapePreviewWidth * (1 - ghostPercent / 100),
-          top: landscapePreviewTop,
-          width: landscapePreviewWidth * (ghostPercent / 100),
+          left: landscapeGhostLeft,
+          top: 0,
+          width: landscapeGhostStripWidth,
           height: landscapePreviewHeight,
         }
       : captureDirection === 'right'
         ? {
-            left: landscapePreviewLeft,
-            top: landscapePreviewTop,
-            width: landscapePreviewWidth * (ghostPercent / 100),
+            left: landscapeGhostLeft,
+            top: 0,
+            width: landscapeGhostStripWidth,
             height: landscapePreviewHeight,
           }
         : {
-            left: landscapePreviewLeft,
-            top: landscapePreviewTop,
-            width: landscapePreviewWidth,
-            height: landscapePreviewHeight * (ghostPercent / 100),
+            left: 0,
+            top: 0,
+            width: landscapeVisiblePreviewWidth,
+            height: landscapeTopGhostHeight * landscapeTopGhostVisibleHeight,
           }
     : captureDirection === 'left'
       ? { top: 0, right: 0, bottom: 0, width: `${ghostPercent}%` }
@@ -155,23 +237,23 @@ export function CameraScreen() {
   const ghostImageStyle = isLandscape
     ? captureDirection === 'left'
       ? {
-          left: -landscapePreviewWidth * (1 - ghostPercent / 100),
+          left: 0,
           top: 0,
           width: landscapePreviewWidth,
           height: landscapePreviewHeight,
         }
       : captureDirection === 'right'
         ? {
-            left: 0,
+            right: 0,
             top: 0,
             width: landscapePreviewWidth,
             height: landscapePreviewHeight,
           }
         : {
-            left: 0,
-            top: -landscapePreviewHeight * (1 - ghostPercent / 100),
-            width: landscapePreviewWidth,
-            height: landscapePreviewHeight,
+            left: landscapeTopGhostLeft,
+            top: -landscapeTopGhostHeight * (1 - landscapeTopGhostVisibleHeight),
+            width: landscapeTopGhostWidth,
+            height: landscapeTopGhostHeight,
           }
     : captureDirection === 'left'
       ? { left: 0, top: 0, width, height: previewHeight }
@@ -185,7 +267,7 @@ export function CameraScreen() {
         ? styles.overlapGuideBoundaryRight
         : styles.overlapGuideBoundaryBottom;
 
-  const overlapGuide =
+  const overlapGuideContent =
     ghostImageUri && captureDirection ? (
       <View
         pointerEvents="none"
@@ -193,7 +275,7 @@ export function CameraScreen() {
       >
         <Image
           source={{ uri: ghostImageUri }}
-          resizeMode={isLandscape ? 'contain' : 'cover'}
+          resizeMode="stretch"
           style={[styles.overlapGuideImage, ghostImageStyle]}
         />
         <View style={ghostBoundaryStyle} />
@@ -204,6 +286,24 @@ export function CameraScreen() {
         </View>
       </View>
     ) : null;
+  const overlapGuide = overlapGuideContent
+    ? isLandscape
+      ? <View
+          pointerEvents="none"
+          style={[
+            styles.landscapeOverlapClip,
+            {
+              left: landscapeVisiblePreviewLeft,
+              top: landscapePreviewTop,
+              width: landscapeVisiblePreviewWidth,
+              height: landscapePreviewHeight,
+            },
+          ]}
+        >
+          {overlapGuideContent}
+        </View>
+      : overlapGuideContent
+    : null;
 
   // Leave exposure compensation unset so the camera's native auto-exposure
   // meters the live scene without an added positive bias that can wash out
@@ -282,9 +382,13 @@ export function CameraScreen() {
     }
     try {
       setBusy(true);
+      // Record the shutter-request time, not the later time when the native
+      // camera finishes writing the photo file.
+      const appTimestamp = toLocalIsoTimestamp(new Date());
       const photo = await captureShelfPhoto(
         camera.current,
-        canUseFlash && device?.hasFlash ? flash : 'off'
+        canUseFlash && device?.hasFlash ? flash : 'off',
+        captureOrientation
       );
       if (!orientationSelected) {
         setOrientation(captureOrientation);
@@ -295,15 +399,26 @@ export function CameraScreen() {
         }
       }
       setImage(photo.imageUri, {
-        appTimestamp: new Date().toISOString(),
+        appTimestamp,
         width: photo.width,
         height: photo.height,
         zoomLevel: device?.neutralZoom ?? 1,
         direction: captureDirection,
+        overlapValues: {
+          left: captureDirection === 'right' ? 1 : 0,
+          right: captureDirection === 'left' ? 1 : 0,
+          top: captureDirection === 'down' ? 1 : 0,
+          bottom: 0,
+        },
       });
       goToStep('crop');
-    } catch {
-      setError('Capture failed. Check camera availability and try again.');
+    } catch (captureError) {
+      setError(
+        captureError instanceof Error &&
+          captureError.message.includes('orientation')
+          ? captureError.message
+          : 'Capture failed. Check camera availability and try again.'
+      );
     } finally {
       setBusy(false);
     }
@@ -325,10 +440,12 @@ export function CameraScreen() {
       hasFinishHandler: Boolean(onFinish),
       captureMode: metadata.captureMode || 'standard',
     });
-    if (capturedImages.length < requiredImageCount || !onFinish) {
+    if (!canUpload || !onFinish) {
       setError(
-        capturedImages.length < requiredImageCount
-          ? `Capture ${requiredImageCount - capturedImages.length} more required image(s).`
+        !canUpload
+          ? isProductFrontBackCapture && !hasBarcodeImage
+            ? 'Barcode photo is missing. Scan the product barcode again.'
+            : 'Capture the product facing image before uploading.'
           : 'Upload handler is unavailable.'
       );
       return;
@@ -365,8 +482,25 @@ export function CameraScreen() {
     hasPermission && device ? (
       <Camera
         ref={camera}
-        style={StyleSheet.absoluteFill}
+        style={[
+          StyleSheet.absoluteFill,
+          isLandscape && { right: landscapeCameraRight },
+        ]}
         device={device}
+        onLayout={({ nativeEvent: { layout } }) => {
+          if (!isLandscape) return;
+          setCameraViewport((current) =>
+            current?.landscape &&
+            current.width === layout.width &&
+            current.height === layout.height
+              ? current
+              : {
+                  width: layout.width,
+                  height: layout.height,
+                  landscape: true,
+                }
+          );
+        }}
         format={format}
         isActive
         photo
@@ -377,8 +511,7 @@ export function CameraScreen() {
         // Prioritize detail and camera processing quality for the captured
         // photo. The camera format above already requests max photo resolution.
         photoQualityBalance="quality"
-        // In landscape, `cover` crops the live sensor frame to fill the wide
-        // preview. Keep the complete scene visible so it matches Crop & Review.
+        // Keep the complete scene visible in landscape to match Crop & Review.
         resizeMode={isLandscape ? 'contain' : 'cover'}
       />
     ) : (
@@ -406,6 +539,12 @@ export function CameraScreen() {
           selectedDirection={captureDirection}
           flowLocked={captureFlowLocked}
           onDirectionPress={setCaptureDirection}
+          gridBounds={{
+            left: landscapeVisiblePreviewLeft,
+            top: landscapePreviewTop,
+            width: landscapeVisiblePreviewWidth,
+            height: landscapePreviewHeight,
+          }}
         />
         {!!metadata.barcode && (
           <View
@@ -455,7 +594,7 @@ export function CameraScreen() {
           style={[
             styles.landscapeControls,
             {
-              right: 20 + insets.right,
+              right: landscapeControlsRight,
               top: insets.top,
               bottom: insets.bottom,
             },
@@ -507,7 +646,7 @@ export function CameraScreen() {
           ) : (
             <View style={styles.landscapeSideControl} />
           )}
-          {capturedImages.length >= requiredImageCount && onFinish ? (
+          {canUpload && onFinish ? (
             <Pressable
               accessibilityLabel={`Upload ${capturedImages.length} captured images`}
               disabled={uploading || busy}
@@ -655,7 +794,7 @@ export function CameraScreen() {
             </View>
           </Pressable>
         </View>
-        {capturedImages.length >= requiredImageCount && onFinish ? (
+        {canUpload && onFinish ? (
           <Pressable
             accessibilityLabel={`Upload ${capturedImages.length} captured images`}
             disabled={uploading || busy}
@@ -785,11 +924,15 @@ const styles = StyleSheet.create({
     position: 'absolute',
     overflow: 'hidden',
     zIndex: 2,
-    backgroundColor: 'rgba(0, 0, 0, 0.08)',
+  },
+  landscapeOverlapClip: {
+    position: 'absolute',
+    overflow: 'hidden',
+    zIndex: 2,
   },
   overlapGuideImage: {
     position: 'absolute',
-    opacity: 0.5,
+    opacity: 0.4,
   },
   overlapGuideBoundaryRight: {
     position: 'absolute',
@@ -820,10 +963,6 @@ const styles = StyleSheet.create({
     top: 18,
     left: 8,
     right: 8,
-    borderRadius: 7,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    backgroundColor: 'rgba(0, 0, 0, 0.58)',
   },
   overlapGuideLabelText: {
     color: '#FFE45C',

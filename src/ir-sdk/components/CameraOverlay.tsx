@@ -25,6 +25,7 @@ export function CameraOverlay({
   selectedDirection,
   flowLocked = false,
   onDirectionPress,
+  gridBounds,
 }: {
   alignment: Alignment;
   orientation: CaptureOrientation;
@@ -32,6 +33,7 @@ export function CameraOverlay({
   selectedDirection?: CaptureDirection;
   flowLocked?: boolean;
   onDirectionPress?: (direction: CaptureDirection) => void;
+  gridBounds?: { left: number; top: number; width: number; height: number };
 }) {
   const horizontalError = alignment.horizontalError;
   const verticalError = alignment.verticalError;
@@ -93,7 +95,10 @@ export function CameraOverlay({
 
   return (
     <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, styles.overlay]}>
-      <View pointerEvents="none" style={styles.grid}>
+      <View
+        pointerEvents="none"
+        style={[styles.grid, gridBounds]}
+      >
         <View style={[styles.v, styles.firstVertical]} />
         <View style={[styles.v, styles.secondVertical]} />
         <View style={[styles.h, styles.firstHorizontal]} />
@@ -174,7 +179,7 @@ const styles = StyleSheet.create({
     zIndex: 12,
     elevation: 12,
   },
-  grid: { ...StyleSheet.absoluteFill },
+  grid: { ...StyleSheet.absoluteFill, overflow: 'hidden' },
   v: {
     position: 'absolute',
     width: 1,

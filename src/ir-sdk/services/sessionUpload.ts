@@ -14,6 +14,13 @@ const COMPETITOR_IMAGES_URL =
   'https://shelfassure.parinaam.in/annotationapi/v1/addSkuImagesOrGtin';
 const PRESIGNED_URL_MAX_AGE_MS = 23 * 60 * 60 * 1000;
 
+function maskAccessToken(token: string | undefined) {
+  const normalized = String(token || '');
+  if (!normalized) return '';
+  if (normalized.length <= 12) return `${normalized.slice(0, 3)}…`;
+  return `${normalized.slice(0, 8)}…${normalized.slice(-4)}`;
+}
+
 type UploadTarget = {
   image_id: string;
   object_key: string;
@@ -72,6 +79,44 @@ export type SessionUploadOptions = {
   /** GTINs already present in the host app's captured-products list. */
   competitor_captured_gtins?: string[];
 };
+
+type GeolocationService = {
+  getCurrentPosition: (
+    success: (position: {
+      coords: { latitude: number; longitude: number };
+    }) => void,
+    error: (error: unknown) => void,
+    options: {
+      enableHighAccuracy: boolean;
+      timeout: number;
+      maximumAge: number;
+    }
+  ) => void;
+};
+
+async function getCurrentCoordinates() {
+  try {
+    // Optional peer dependency; host apps that already use this location
+    // service can attach coordinates without making location mandatory.
+    const geolocation = require('react-native-geolocation-service') as {
+      default?: GeolocationService;
+    } & GeolocationService;
+    const service = geolocation.default ?? geolocation;
+    return await new Promise<{ latitude: number; longitude: number }>(
+      (resolve, reject) => {
+        service.getCurrentPosition(
+          ({ coords }) =>
+            resolve({ latitude: coords.latitude, longitude: coords.longitude }),
+          reject,
+          { enableHighAccuracy: false, timeout: 5000, maximumAge: 30000 }
+        );
+      }
+    );
+  } catch {
+    // Missing location permission/service must not prevent image upload.
+    return undefined;
+  }
+}
 
 type StoredSessionOrientations = Record<string, CaptureOrientation>;
 type StoredSessionBatchMap = Record<string, string>;
@@ -359,43 +404,66 @@ async function processCompetitorJob(
     if (job.existingGtin) {
       let productDetails: SessionUploadImageStatus['productDetails'];
       const formData = new FormData();
-      formData.append('gtin', job.gtin);
-      formData.append('project_id', String(job.options.project_id || ''));
-      formData.append('created_by', String(job.options.user_id || ''));
+      const requestParts: {
+        field: string;
+        value: string | { uri: string; name: string; type: string };
+      }[] = [];
+      const appendRequestPart = (
+        field: string,
+        value: string | { uri: string; name: string; type: string }
+      ) => {
+        formData.append(field, value as never);
+        requestParts.push({ field, value });
+      };
+      appendRequestPart('gtin', job.gtin);
+      appendRequestPart('project_id', String(job.options.project_id || ''));
+      appendRequestPart('created_by', String(job.options.user_id || ''));
       const hasImageRoles = job.images.some((image) => image.imageRole);
-      const facingImage =
-        job.images.find((image) => image.imageRole === 'facing')?.imageUri ??
-        job.images[0]?.imageUri;
-      const barcodeImage =
-        job.images.find((image) => image.imageRole === 'barcode')?.imageUri ??
-        job.images[1]?.imageUri;
+      // Tagged captures are authoritative: the scanner supplies barcode,
+      // the next capture supplies facing, and subsequent captures are extras.
+      // Keep positional fallback only for older queued jobs without roles.
+      const facingImage = hasImageRoles
+        ? job.images.find((image) => image.imageRole === 'facing')?.imageUri
+        : job.images[0]?.imageUri;
+      const barcodeImage = hasImageRoles
+        ? job.images.find((image) => image.imageRole === 'barcode')?.imageUri
+        : job.images[1]?.imageUri;
       const additionalImages = hasImageRoles
         ? job.images.filter((image) => image.imageRole === 'additional')
         : job.images.slice(2);
-      additionalImages.forEach(({ imageUri }, index) => {
-        formData.append('images', {
-          uri: imageUri,
-          name: String(imageUri).split('/').pop() || `competitor-extra-${index + 1}.jpg`,
-          type: 'image/jpeg',
-        } as never);
-      });
-      if (facingImage) {
-        formData.append('facingimage', {
-          uri: facingImage,
-          name: String(facingImage).split('/').pop() || 'product-facing.jpg',
-          type: 'image/jpeg',
-        } as never);
+      if (hasImageRoles && (!barcodeImage || !facingImage)) {
+        throw new Error(
+          `Competitor upload requires a scanner barcode photo and a product-facing photo (barcode=${Boolean(barcodeImage)}, facing=${Boolean(facingImage)}).`
+        );
       }
+      // Keep the API multipart fields aligned with the capture roles: the
+      // scanner photo is barcodeimages, and the camera-facing photo is facingimage.
       if (barcodeImage) {
-        formData.append('barcodeimages', {
+        appendRequestPart('barcodeimages', {
           uri: barcodeImage,
           name: String(barcodeImage).split('/').pop() || 'product-backside-barcode.jpg',
           type: 'image/jpeg',
-        } as never);
+        });
       }
-      console.info('[IR SDK][Competitor Images] addSkuImagesOrGtin request', {
+      if (facingImage) {
+        appendRequestPart('facingimage', {
+          uri: facingImage,
+          name: String(facingImage).split('/').pop() || 'product-facing.jpg',
+          type: 'image/jpeg',
+        });
+      }
+      additionalImages.forEach(({ imageUri }, index) => {
+        appendRequestPart('images', {
+          uri: imageUri,
+          name: String(imageUri).split('/').pop() || `competitor-extra-${index + 1}.jpg`,
+          type: 'image/jpeg',
+        });
+      });
+      console.log('[IR SDK][Competitor Images] addSkuImagesOrGtin request', JSON.stringify({
         url: COMPETITOR_IMAGES_URL,
         method: 'POST',
+        contentType: 'multipart/form-data',
+        body: requestParts,
         gtin: job.gtin,
         project_id: job.options.project_id,
         created_by: job.options.user_id,
@@ -403,13 +471,26 @@ async function processCompetitorJob(
         additionalImageCount: additionalImages.length,
         facingImage,
         barcodeImage,
+        imageRoleMap: job.images.map(({ imageUri, imageRole }) => ({
+          imageRole: imageRole || 'unassigned',
+          name: String(imageUri).split('/').pop(),
+          uri: imageUri,
+        })),
+        fieldImageMap: {
+          barcodeimages: barcodeImage
+            ? String(barcodeImage).split('/').pop()
+            : null,
+          facingimage: facingImage
+            ? String(facingImage).split('/').pop()
+            : null,
+        },
         images: additionalImages.map(({ imageUri }) => ({
           uri: imageUri,
           name: String(imageUri).split('/').pop(),
           type: 'image/jpeg',
         })),
         attempt: job.attempts,
-      });
+      }, null, 2));
       const response = await fetch(COMPETITOR_IMAGES_URL, { method: 'POST', body: formData });
       const responseBody = await response.text();
       console.info('[IR SDK][Competitor Images] addSkuImagesOrGtin response', {
@@ -609,6 +690,34 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
       batch = await createBatch(job);
     }
 
+    let locationPromise: ReturnType<typeof getCurrentCoordinates> | undefined;
+    if (job.options.latitude == null || job.options.longitude == null) {
+      let metadataValues: Record<string, unknown> = {};
+      try {
+        const parsedMetadata = JSON.parse(job.options.metadata) as unknown;
+        if (
+          parsedMetadata &&
+          typeof parsedMetadata === 'object' &&
+          !Array.isArray(parsedMetadata)
+        ) {
+          metadataValues = parsedMetadata as Record<string, unknown>;
+        }
+      } catch {
+        // Metadata is optional; continue with device coordinates.
+      }
+      const hasLatitude =
+        job.options.latitude != null ||
+        metadataValues.latitude != null ||
+        metadataValues.Latitude != null;
+      const hasLongitude =
+        job.options.longitude != null ||
+        metadataValues.longitude != null ||
+        metadataValues.Longitude != null;
+      if (!hasLatitude || !hasLongitude) {
+        locationPromise = getCurrentCoordinates();
+      }
+    }
+
     await Promise.all(
       batch.uploads.map(async (target, index) => {
         const image = job.images[index];
@@ -630,6 +739,15 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
         }
       })
     );
+
+    if (locationPromise) {
+      const location = await locationPromise;
+      if (location) {
+        job.options.latitude ??= location.latitude;
+        job.options.longitude ??= location.longitude;
+        await updateJob(job);
+      }
+    }
 
     const authSession = await getSDKAuthSession();
     const accessToken = await getSDKAccessToken();
@@ -664,10 +782,6 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
         metadataValues.longitude ??
         metadataValues.Longitude
     );
-    const overlapPercent = Math.max(
-      0,
-      Math.min(100, Number(job.options.overlap_guide_percent ?? 30))
-    );
     const confirmBody = {
       batch_id: batch.batch_id,
       facing_count: job.options.facing_count || '[]',
@@ -685,12 +799,25 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
       images_list: batch.uploads.map(({ object_key }, index) => {
         const image = job.images[index];
         const direction = image?.captureMetadata?.direction;
-        const overlapValues = {
-          left: direction === 'right' ? overlapPercent : 0,
-          right: direction === 'left' ? overlapPercent : 0,
-          top: direction === 'down' ? overlapPercent : 0,
+        const overlapValues = image?.captureMetadata?.overlapValues ?? {
+          left: direction === 'right' ? 1 : 0,
+          right: direction === 'left' ? 1 : 0,
+          top: direction === 'down' ? 1 : 0,
           bottom: 0,
         };
+        const directionCode =
+          direction === 'right'
+            ? 1
+            : direction === 'down'
+              ? 2
+              : direction === 'left'
+                ? 3
+                : 0;
+        const position =
+          image?.captureMetadata?.position ??
+          (index === 0
+            ? [0, 0, 0]
+            : [index, 0, directionCode]);
         return {
           object_key,
           ...(latitude !== undefined ? { latitude } : {}),
@@ -709,15 +836,24 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
           seq_no: String(index + 1),
           orientation:
             image?.orientation ?? job.options.capture_orientation ?? '',
-          position: String(index + 1),
+          position: JSON.stringify(position),
         };
       }),
     };
     console.info('[IR SDK][Session Upload] Confirm API request', {
       url: confirmUrl,
       method: 'POST',
+      authorization: accessToken
+        ? `Bearer ${maskAccessToken(accessToken)}`
+        : 'missing',
+      accessTokenPresent: Boolean(accessToken),
       body: confirmBody,
     });
+    if (__DEV__) {
+      console.info('[IR SDK][Session Upload] Confirm API debug token', {
+        authorization: accessToken ? `Bearer ${accessToken}` : 'missing',
+      });
+    }
     let confirmResponse: Response;
     try {
       confirmResponse = await fetch(confirmUrl, {

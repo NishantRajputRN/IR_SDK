@@ -68,6 +68,49 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     return a * b
   }
 
+  override fun ensureExifOrientation(uri: String, orientation: String, promise: Promise) {
+    try {
+      val path = uri.removePrefix("file://")
+      val file = File(path)
+      if (!file.exists()) throw IllegalArgumentException("Image file does not exist: $uri")
+
+      val exif = ExifInterface(path)
+      val currentOrientation = exif.getAttributeInt(
+        ExifInterface.TAG_ORIENTATION,
+        ExifInterface.ORIENTATION_UNDEFINED
+      )
+      val resolvedOrientation = if (
+        currentOrientation in ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270
+      ) {
+        currentOrientation
+      } else {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+          throw IllegalArgumentException("Unable to read captured image dimensions")
+        }
+        val pixelsAreLandscape = bounds.outWidth > bounds.outHeight
+        when {
+          orientation == "landscape" && pixelsAreLandscape -> ExifInterface.ORIENTATION_NORMAL
+          orientation == "landscape" -> ExifInterface.ORIENTATION_ROTATE_90
+          !pixelsAreLandscape -> ExifInterface.ORIENTATION_NORMAL
+          else -> ExifInterface.ORIENTATION_ROTATE_270
+        }
+      }
+
+      if (currentOrientation != resolvedOrientation) {
+        exif.setAttribute(
+          ExifInterface.TAG_ORIENTATION,
+          resolvedOrientation.toString()
+        )
+        exif.saveAttributes()
+      }
+      promise.resolve(resolvedOrientation)
+    } catch (error: Exception) {
+      promise.reject("E_EXIF_ORIENTATION", error.message, error)
+    }
+  }
+
   override fun persistFile(uri: String, promise: Promise) {
     try {
       val source = File(uri.removePrefix("file://"))

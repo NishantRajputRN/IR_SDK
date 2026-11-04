@@ -40,6 +40,8 @@ export type {
   AuditStep,
   AuditResult,
   AuditImageRole,
+  CapturePosition,
+  CaptureOverlapValues,
   AuditSDKConfig,
 } from './context/AuditContext';
 export type {

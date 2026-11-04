@@ -17,6 +17,13 @@ import type {
 export type AuditStep = 'orientation' | 'camera' | 'crop' | 'blur' | 'review';
 export type CaptureDirection = 'left' | 'right' | 'down';
 export type AuditImageRole = 'facing' | 'barcode' | 'additional';
+export type CapturePosition = [column: number, row: number, direction: 0 | 1 | 2 | 3];
+export type CaptureOverlapValues = {
+  left: 0 | 1;
+  right: 0 | 1;
+  top: 0 | 1;
+  bottom: 0 | 1;
+};
 type CapturePattern = 'horizontal-continuous' | 'down-grid';
 
 export type AuditResult = {
@@ -31,6 +38,8 @@ export type AuditResult = {
     height: number;
     zoomLevel: number;
     direction?: CaptureDirection;
+    position?: CapturePosition;
+    overlapValues?: CaptureOverlapValues;
   };
   metadata: AuditMetadata;
 };
@@ -243,6 +252,20 @@ export function AuditProvider({
     (overrides?: Partial<AuditResult>) => {
       const imageUri = overrides?.imageUri ?? state.imageUri;
       if (!imageUri) return;
+      const previousPosition =
+        capturedImages[capturedImages.length - 1]?.captureMetadata?.position ??
+        ([0, 0, 0] as CapturePosition);
+      const captureMetadata =
+        overrides?.captureMetadata ?? state.captureMetadata;
+      const direction = captureMetadata?.direction;
+      const nextPosition: CapturePosition =
+        capturedImages.length === 0 || !direction
+          ? [0, 0, 0]
+          : direction === 'down'
+            ? [previousPosition[0], previousPosition[1] + 1, 2]
+            : direction === 'right'
+              ? [previousPosition[0] + 1, 0, 1]
+              : [previousPosition[0] + 1, 0, 3];
       const result: AuditResult = {
         imageUri,
         orientation: overrides?.orientation ?? state.orientation,
@@ -257,7 +280,12 @@ export function AuditProvider({
                 : 'barcode'
               : 'facing'
             : undefined),
-        captureMetadata: overrides?.captureMetadata ?? state.captureMetadata,
+        captureMetadata: captureMetadata
+          ? {
+              ...captureMetadata,
+              position: captureMetadata.position ?? nextPosition,
+            }
+          : undefined,
         metadata: overrides?.metadata ?? state.metadata,
       };
       const nextStackImageUris =
@@ -335,14 +363,18 @@ export function AuditProvider({
       captureDirection,
       captureFlowLocked: Boolean(sideDirection),
       overlapGuideImageUri:
-        capturePattern === 'down-grid' && previousStackImageUris.length > 0
-          ? previousStackImageUris[
-              Math.min(
-                currentStackImageUris.length,
-                previousStackImageUris.length - 1
-              )
-            ]
-          : undefined,
+        capturePattern === 'down-grid' && captureDirection === 'down'
+          ? currentStackImageUris[currentStackImageUris.length - 1] ??
+            previousStackImageUris[0]
+          : capturePattern === 'down-grid' &&
+              previousStackImageUris.length > 0
+            ? previousStackImageUris[
+                Math.min(
+                  currentStackImageUris.length,
+                  previousStackImageUris.length - 1
+                )
+              ]
+            : undefined,
       uploadUrl,
       setOrientation,
       setCaptureDirection: selectCaptureDirection,

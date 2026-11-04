@@ -58,7 +58,6 @@ export function CropScreen() {
   const {
     imageUri: uri,
     setCrop,
-    replaceImage,
     setBlur,
     saveCurrentImage,
     goToStep,
@@ -223,7 +222,7 @@ export function CropScreen() {
     if (!uri || processing) return;
     try {
       setProcessing(true);
-      setMessage('Applying crop and checking sharpness…');
+      setMessage('Saving crop coordinates and checking image quality…');
       const xs = points.map(({ x }) => x);
       const ys = points.map(({ y }) => y);
       const left = Math.min(...xs);
@@ -235,12 +234,7 @@ export function CropScreen() {
         height: (Math.max(...ys) - top) / 100,
       };
       setCrop(crop);
-      const processed = await imageProcessing.crop(uri, crop);
-      if (!processed || processed === uri) {
-        throw new Error('Image cropping did not create a cropped image.');
-      }
-      replaceImage(processed);
-      const blurResult = await imageProcessing.analyzeBlur(processed);
+      const blurResult = await imageProcessing.analyzeBlur(uri);
       setBlur(blurResult);
       setIsBlurry(blurResult.isBlurry);
       setCropChecked(true);
@@ -248,11 +242,11 @@ export function CropScreen() {
         setMessage('Photo may be blurred. Retake or use it anyway.');
       } else {
         setMessage(undefined);
-        saveCurrentImage({ imageUri: processed, crop, blur: blurResult });
+        saveCurrentImage({ imageUri: uri, crop, blur: blurResult });
       }
     } catch (error) {
-      console.error('IR SDK image crop failed:', error);
-      setMessage('Unable to crop this image. Please retake it.');
+      console.error('IR SDK crop-coordinate save failed:', error);
+      setMessage('Unable to save crop coordinates. Please try again.');
     } finally {
       setProcessing(false);
     }

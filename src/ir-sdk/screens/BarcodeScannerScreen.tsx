@@ -8,7 +8,15 @@ import {
 } from 'react-native-vision-camera';
 import { checkCompetitorGtinExists } from '../services/competitorGtin';
 
-const PRODUCT_BARCODE_TYPES = ['ean-13', 'code-128', 'itf'] as const;
+const PRODUCT_BARCODE_TYPES = ['ean-8', 'ean-13', 'upc-a', 'code-128', 'itf'] as const;
+
+function getGtinValidationError(value: string) {
+  if (!/^\d+$/.test(value)) return 'Barcode must contain numbers only.';
+  if (value.length < 8 || value.length > 14) {
+    return 'Barcode must contain 8 to 14 digits.';
+  }
+  return '';
+}
 
 export function BarcodeScannerScreen({
   onScanned,
@@ -46,6 +54,11 @@ export function BarcodeScannerScreen({
     value: string,
     barcodeImageUri?: string
   ) => {
+    const validationError = getGtinValidationError(value);
+    if (validationError) {
+      setScanError(validationError);
+      return;
+    }
     setChecking(true);
     try {
       const result = await checkCompetitorGtinExists(
@@ -80,7 +93,19 @@ export function BarcodeScannerScreen({
     onScanned(duplicateGtin, true, duplicateBarcodeImageUri || undefined);
 
   const confirmScannedBarcode = () => {
-    const value = pendingGtin;
+    if (!pendingBarcodeImageUri) {
+      setScanError('Barcode photo was not captured. Retry the photo before continuing.');
+      return;
+    }
+    const value = pendingGtin.trim();
+    const validationError = getGtinValidationError(value);
+    if (validationError) {
+      setScanError(validationError);
+      setPendingGtin('');
+      setPendingBarcodeImageUri('');
+      handled.current = false;
+      return;
+    }
     setPendingGtin('');
     if (pendingGtinExists) {
       setDuplicateBarcodeImageUri(pendingBarcodeImageUri);
@@ -97,13 +122,17 @@ export function BarcodeScannerScreen({
   };
 
   const submitManualBarcode = () => {
-    const value = manualGtin.trim();
-    if (!/^\d+$/.test(value)) {
-      setScanError('Barcode must contain numbers only.');
+    if (!pendingBarcodeImageUri) {
+      setScanError('Barcode photo was not captured. Scan the barcode again to capture it.');
+      setManualEntryVisible(false);
+      setManualGtin('');
+      handled.current = false;
       return;
     }
-    if (value.length < 13) {
-      setScanError('Barcode must contain at least 13 digits.');
+    const value = manualGtin.trim();
+    const validationError = getGtinValidationError(value);
+    if (validationError) {
+      setScanError(validationError);
       return;
     }
     setScanError('');
@@ -184,12 +213,9 @@ export function BarcodeScannerScreen({
       if (!productBarcode || productBarcode.type === 'qr') return;
 
       const value = String(productBarcode.value || '').trim();
-      if (!/^\d+$/.test(value)) {
-        setScanError('Barcode must contain numbers only.');
-        return;
-      }
-      if (value.length < 13) {
-        setScanError('Barcode must contain at least 13 digits.');
+      const validationError = getGtinValidationError(value);
+      if (validationError) {
+        setScanError(validationError);
         return;
       }
       setScanError('');
@@ -266,6 +292,19 @@ export function BarcodeScannerScreen({
             <Text style={styles.confirmationEyebrow}>BARCODE DETECTED</Text>
             <Text style={styles.confirmationNumber}>{pendingGtin}</Text>
             <Text style={styles.duplicateText}>Is this barcode number correct?</Text>
+            {!pendingBarcodeImageUri && (
+              <>
+                <Text style={styles.scanErrorText}>
+                  {scanError || 'Barcode photo is required to continue.'}
+                </Text>
+                <Pressable
+                  style={[styles.confirmationButton, styles.retryPhotoButton]}
+                  onPress={() => void captureBarcodePhoto(pendingGtin)}
+                >
+                  <Text style={styles.retryPhotoText}>Retry barcode photo</Text>
+                </Pressable>
+              </>
+            )}
             <View style={styles.confirmationActions}>
               <Pressable
                 style={[styles.confirmationButton, styles.noButton]}
@@ -274,7 +313,12 @@ export function BarcodeScannerScreen({
                 <Text style={styles.noButtonText}>No</Text>
               </Pressable>
               <Pressable
-                style={[styles.confirmationButton, styles.yesButton]}
+                disabled={!pendingBarcodeImageUri}
+                style={[
+                  styles.confirmationButton,
+                  styles.yesButton,
+                  !pendingBarcodeImageUri && styles.disabledButton,
+                ]}
                 onPress={confirmScannedBarcode}
               >
                 <Text style={styles.primaryButtonText}>Yes, confirm</Text>
@@ -291,12 +335,12 @@ export function BarcodeScannerScreen({
             <TextInput
               autoFocus
               keyboardType="number-pad"
-              maxLength={32}
+              maxLength={14}
               onChangeText={(value) => {
                 setManualGtin(value.replace(/\D/g, ''));
                 setScanError('');
               }}
-              placeholder="Minimum 13 digits"
+              placeholder="8–14 digits"
               placeholderTextColor="#91a1aa"
               style={styles.barcodeInput}
               value={manualGtin}
@@ -366,6 +410,9 @@ const styles = StyleSheet.create({
   noButton: { borderWidth: 1, borderColor: '#b9c7ce', backgroundColor: '#f3f7f9' },
   noButtonText: { color: '#405560', fontWeight: '800' },
   yesButton: { backgroundColor: '#168fbe' },
+  disabledButton: { opacity: 0.45 },
+  retryPhotoButton: { marginBottom: 12, borderWidth: 1, borderColor: '#168fbe' },
+  retryPhotoText: { color: '#168fbe', fontWeight: '800' },
   barcodeInput: { width: '100%', height: 52, borderWidth: 1.5, borderColor: '#8bc9e2', borderRadius: 12, paddingHorizontal: 15, color: '#1d303b', fontSize: 18, fontWeight: '700', letterSpacing: 1 },
   manualError: { alignSelf: 'flex-start', color: '#c43d3d', fontSize: 12, fontWeight: '700', marginTop: 7 },
   fullWidthButton: { width: '100%', alignItems: 'center', marginTop: 16 },
