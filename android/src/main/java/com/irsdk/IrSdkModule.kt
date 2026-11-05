@@ -79,30 +79,42 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
         ExifInterface.TAG_ORIENTATION,
         ExifInterface.ORIENTATION_UNDEFINED
       )
-      val resolvedOrientation = if (
-        currentOrientation in ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270
-      ) {
+      val normalizedExpectedOrientation = orientation.lowercase()
+      if (normalizedExpectedOrientation != "portrait" && normalizedExpectedOrientation != "landscape") {
+        throw IllegalArgumentException("Unsupported capture orientation: $orientation")
+      }
+
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(path, bounds)
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        throw IllegalArgumentException("Unable to read captured image dimensions")
+      }
+
+      val pixelsAreLandscape = bounds.outWidth > bounds.outHeight
+      val currentTagIsValid = currentOrientation in
+        ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270
+      val currentTagSwapsDimensions = currentOrientation in
+        ExifInterface.ORIENTATION_TRANSPOSE..ExifInterface.ORIENTATION_ROTATE_270
+      val currentDisplaysLandscape = pixelsAreLandscape != currentTagSwapsDimensions
+      val currentMatchesExpected = currentTagIsValid &&
+        currentDisplaysLandscape == (normalizedExpectedOrientation == "landscape")
+      val resolvedOrientation = if (currentMatchesExpected) {
         currentOrientation
       } else {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-          throw IllegalArgumentException("Unable to read captured image dimensions")
-        }
-        val pixelsAreLandscape = bounds.outWidth > bounds.outHeight
         when {
-          orientation == "landscape" && pixelsAreLandscape -> ExifInterface.ORIENTATION_NORMAL
-          orientation == "landscape" -> ExifInterface.ORIENTATION_ROTATE_90
-          !pixelsAreLandscape -> ExifInterface.ORIENTATION_NORMAL
-          else -> ExifInterface.ORIENTATION_ROTATE_270
+          pixelsAreLandscape && normalizedExpectedOrientation == "landscape" ->
+            ExifInterface.ORIENTATION_NORMAL
+          pixelsAreLandscape -> ExifInterface.ORIENTATION_ROTATE_270
+          normalizedExpectedOrientation == "portrait" -> ExifInterface.ORIENTATION_NORMAL
+          else -> ExifInterface.ORIENTATION_ROTATE_90
         }
       }
 
-      if (currentOrientation != resolvedOrientation) {
-        exif.setAttribute(
-          ExifInterface.TAG_ORIENTATION,
-          resolvedOrientation.toString()
-        )
+      // Write the tag, including ORIENTATION_NORMAL (1), when it's missing or
+      // incorrect. Avoid rewriting the whole JPEG when the camera already
+      // provided the correct tag; this keeps repeated capture latency lower.
+      if (!currentTagIsValid || currentOrientation != resolvedOrientation) {
+        exif.setAttribute(ExifInterface.TAG_ORIENTATION, resolvedOrientation.toString())
         exif.saveAttributes()
       }
       promise.resolve(resolvedOrientation)

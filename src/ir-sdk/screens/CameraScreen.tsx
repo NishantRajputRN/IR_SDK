@@ -932,7 +932,7 @@ const styles = StyleSheet.create({
   },
   overlapGuideImage: {
     position: 'absolute',
-    opacity: 0.4,
+    opacity: 0.7,
   },
   overlapGuideBoundaryRight: {
     position: 'absolute',

@@ -16,10 +16,12 @@ export async function captureShelfPhoto(
   flash: 'off' | 'on',
   expectedOrientation: CaptureOrientation
 ): Promise<CapturedShelfPhoto> {
+  const captureStartedAt = Date.now();
   const photo = await camera.takePhoto({
     flash,
     enableShutterSound: true,
   });
+  const photoCaptureMs = Date.now() - captureStartedAt;
 
   const nativeModule = IrSdk as typeof IrSdk & {
     ensureExifOrientation?: (
@@ -33,10 +35,12 @@ export async function captureShelfPhoto(
     );
   }
   const imageUri = `file://${photo.path}`;
+  const exifStartedAt = Date.now();
   const exifOrientationTag = await nativeModule.ensureExifOrientation(
     imageUri,
     expectedOrientation
   );
+  const exifUpdateMs = Date.now() - exifStartedAt;
   const hasValidExifOrientationTag =
     Number.isInteger(exifOrientationTag) &&
     exifOrientationTag >= 1 &&
@@ -64,6 +68,14 @@ export async function captureShelfPhoto(
     detectedOrientation: photo.orientation,
     matchesExpectedOrientation,
     validExifOrientationTag: hasValidExifOrientationTag,
+  });
+  console.info('[IR SDK][Camera] Capture performance', {
+    photoCaptureMs,
+    exifUpdateMs,
+    totalMs: Date.now() - captureStartedAt,
+    width: photo.width,
+    height: photo.height,
+    expectedOrientation,
   });
 
   if (!hasValidExifOrientationTag || !matchesExpectedOrientation) {

@@ -187,6 +187,21 @@ static NSDictionary *IRFindHorizontalOverlap(
       reject(@"E_EXIF_ORIENTATION", writeError.localizedDescription, writeError);
       return;
     }
+
+    NSURL *verifiedURL = resultURL ?: sourceURL;
+    CGImageSourceRef verifiedSource = CGImageSourceCreateWithURL((__bridge CFURLRef)verifiedURL, NULL);
+    if (verifiedSource == nil) {
+      reject(@"E_EXIF_ORIENTATION", @"Unable to verify saved EXIF Orientation tag", nil);
+      return;
+    }
+    NSDictionary *verifiedProperties = (__bridge_transfer NSDictionary *)
+      CGImageSourceCopyPropertiesAtIndex(verifiedSource, 0, NULL);
+    CFRelease(verifiedSource);
+    NSInteger persistedTag = [verifiedProperties[(NSString *)kCGImagePropertyOrientation] integerValue];
+    if (persistedTag != resolvedTag) {
+      reject(@"E_EXIF_ORIENTATION", @"EXIF Orientation tag was not persisted", nil);
+      return;
+    }
     resolve(@(resolvedTag));
   }
 }

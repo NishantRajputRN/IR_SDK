@@ -6,6 +6,7 @@ import {
   useCameraPermission,
   useCodeScanner,
 } from 'react-native-vision-camera';
+import IrSdk from '../../NativeIrSdk';
 import { checkCompetitorGtinExists } from '../services/competitorGtin';
 
 const PRODUCT_BARCODE_TYPES = ['ean-8', 'ean-13', 'upc-a', 'code-128', 'itf'] as const;
@@ -148,11 +149,20 @@ export function BarcodeScannerScreen({
         enableShutterSound: false,
       });
       if (!photo) return;
+      const expectedOrientation = photo.orientation.startsWith('landscape')
+        ? 'landscape'
+        : 'portrait';
+      const exifOrientationTag = await IrSdk.ensureExifOrientation(
+        `file://${photo.path}`,
+        expectedOrientation
+      );
       setPendingBarcodeImageUri(`file://${photo.path}`);
       console.info('[IR SDK][Competitor GTIN] Barcode photo captured', {
         gtin,
         width: photo.width,
         height: photo.height,
+        expectedOrientation,
+        exifOrientationTag,
       });
     } catch (error) {
       console.warn(
