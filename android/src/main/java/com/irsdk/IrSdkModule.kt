@@ -68,7 +68,13 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     return a * b
   }
 
-  override fun ensureExifOrientation(uri: String, orientation: String, promise: Promise) {
+  override fun ensureExifOrientation(
+    uri: String,
+    orientation: String,
+    width: Double,
+    height: Double,
+    promise: Promise
+  ) {
     try {
       val path = uri.removePrefix("file://")
       val file = File(path)
@@ -84,13 +90,11 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
         throw IllegalArgumentException("Unsupported capture orientation: $orientation")
       }
 
-      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      BitmapFactory.decodeFile(path, bounds)
-      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+      if (!width.isFinite() || !height.isFinite() || width <= 0 || height <= 0) {
         throw IllegalArgumentException("Unable to read captured image dimensions")
       }
 
-      val pixelsAreLandscape = bounds.outWidth > bounds.outHeight
+      val pixelsAreLandscape = width > height
       val currentTagIsValid = currentOrientation in
         ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270
       val currentTagSwapsDimensions = currentOrientation in

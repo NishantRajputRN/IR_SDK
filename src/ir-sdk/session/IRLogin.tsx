@@ -8,7 +8,7 @@ import {
   View,
 } from 'react-native';
 import Orientation from 'react-native-orientation-locker';
-import type { AuditResult } from '../context/AuditContext';
+import type { AuditResult, CaptureProgress } from '../context/AuditContext';
 import { AuditSDK } from '../components/AuditSDK';
 import {
   uploadSessionImages,
@@ -17,6 +17,7 @@ import {
   getPendingSessionUploads,
   getSessionUploadImageStatuses,
   getBatchIdForImages,
+  getCaptureProgress,
   getSessionOrientation,
   retryPendingSessionUploads,
   type SessionUploadOptions,
@@ -56,6 +57,7 @@ export type IRSessionOptions = SessionUploadOptions;
 type ActiveSession = {
   id: number;
   options: IRSessionOptions;
+  captureProgress?: CaptureProgress;
 };
 
 type PendingSession = ActiveSession & {
@@ -93,7 +95,7 @@ function createBatchId() {
 
 function emitSession() {
   const active = pendingSession
-    ? { id: pendingSession.id, options: pendingSession.options }
+    ? { id: pendingSession.id, options: pendingSession.options, captureProgress: pendingSession.captureProgress }
     : undefined;
   listeners.forEach((listener) => listener(active));
 }
@@ -174,7 +176,10 @@ export const IRLogin = {
     authenticationError = '';
     await clearSDKAuth();
   },
-  async StartIRSession(options: IRSessionOptions): Promise<SessionImageUrls> {
+  async StartIRSession(
+    options: IRSessionOptions,
+    captureProgress?: CaptureProgress
+  ): Promise<SessionImageUrls> {
     if (authenticationStatus === 'uninitialized') {
       const cachedSession = await getSDKAuthSession();
       if (cachedSession?.accessToken) {
@@ -219,6 +224,7 @@ export const IRLogin = {
       pendingSession = {
         id: nextSessionId++,
         options: sessionOptions,
+        captureProgress,
         resolve,
       };
       emitSession();
@@ -234,14 +240,18 @@ export const IRLogin = {
         new Error('A batch ID is required to resume an IR session.')
       );
     }
-    const captureOrientation = await getSessionOrientation(normalizedBatchId);
+    const captureProgress = !options.competitor_mode && !options.skip_session_upload
+      ? await getCaptureProgress(normalizedBatchId)
+      : undefined;
+    const captureOrientation = captureProgress?.orientation ??
+      await getSessionOrientation(normalizedBatchId);
     return IRLogin.StartIRSession({
       ...options,
       batch_id: normalizedBatchId,
       ...(captureOrientation
         ? { capture_orientation: captureOrientation }
         : {}),
-    });
+    }, captureProgress);
   },
   async retryPendingUploads() {
     await Promise.all([
@@ -296,7 +306,7 @@ export function IRSessionHost() {
   const [competitorBarcodeImageUri, setCompetitorBarcodeImageUri] = useState('');
   const [session, setSession] = useState<ActiveSession | undefined>(() =>
     pendingSession
-      ? { id: pendingSession.id, options: pendingSession.options }
+      ? { id: pendingSession.id, options: pendingSession.options, captureProgress: pendingSession.captureProgress }
       : undefined
   );
 
@@ -355,7 +365,7 @@ export function IRSessionHost() {
     }
   };
 
-  const finish = async () => {
+  const finish = async (captureProgress: CaptureProgress) => {
     if (!session) {
       console.warn('[IR SDK][Session] Upload ignored: active session is unavailable');
       return;
@@ -397,6 +407,9 @@ export function IRSessionHost() {
       }
       if (session.options.competitor_mode) {
         localImageUrls.gtin = competitorGtin;
+        localImageUrls.capturedAt = capturedImages.current.find(
+          (image) => image.imageRole === 'facing'
+        )?.captureMetadata?.appTimestamp;
         localImageUrls.existingGtin = competitorExistingGtin;
         localImageUrls.queued = false;
         localImageUrls.uploadStatus = 'captured';
@@ -421,7 +434,8 @@ export function IRSessionHost() {
     }
     const uploadedImageUrls = await uploadSessionImages(
       capturedImages.current,
-      session.options
+      session.options,
+      captureProgress
     );
     finishSession(uploadedImageUrls);
   };
@@ -501,6 +515,8 @@ export function IRSessionHost() {
                 : undefined,
             }}
             initialOrientation={session.options.capture_orientation}
+            initialCaptureProgress={session.captureProgress}
+            recaptureReferenceUri={session.options.recapture_reference_uri}
             showOverlapGuide={
               session.options.enable_panorama_stitching !== false &&
               session.options.show_overlap_guide

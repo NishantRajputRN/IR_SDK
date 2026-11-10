@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { AuditResult } from '../context/AuditContext';
+import type { AuditResult, CaptureProgress } from '../context/AuditContext';
 import type { CaptureOrientation } from '../types/audit';
 import { durableFiles } from '../native/DurableFiles';
 import { getSDKAccessToken, getSDKAuthSession } from './auth';
@@ -8,11 +8,34 @@ const SESSION_QUEUE_KEY = '@ir-sdk/session-upload-queue-v1';
 const SESSION_UPLOAD_HISTORY_KEY = '@ir-sdk/session-upload-history-v1';
 const SESSION_ORIENTATION_KEY = '@ir-sdk/session-orientations-v1';
 const SESSION_BATCH_MAP_KEY = '@ir-sdk/session-batch-map-v1';
+const captureProgressKey = (batchId: string) => `@ir-sdk/capture-progress-v1/${batchId}`;
 const COMPETITOR_QUEUE_KEY = '@ir-sdk/competitor-upload-queue-v1';
 const COMPETITOR_HISTORY_KEY = '@ir-sdk/competitor-upload-history-v1';
 const COMPETITOR_IMAGES_URL =
   'https://shelfassure.parinaam.in/annotationapi/v1/addSkuImagesOrGtin';
 const PRESIGNED_URL_MAX_AGE_MS = 23 * 60 * 60 * 1000;
+const IMAGE_IO_CONCURRENCY = 2;
+
+/** Keep large local-file reads and uploads bounded to avoid memory/CPU spikes. */
+async function mapWithConcurrency<T, R>(
+  values: T[],
+  concurrency: number,
+  mapper: (value: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(values.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), values.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const index = nextIndex++;
+        if (index >= values.length) return;
+        results[index] = await mapper(values[index]!, index);
+      }
+    })
+  );
+  return results;
+}
 
 function maskAccessToken(token: string | undefined) {
   const normalized = String(token || '');
@@ -64,6 +87,8 @@ export type SessionUploadOptions = {
   show_overlap_guide?: boolean;
   /** Percentage of the preview reserved for the previous-image guide. */
   overlap_guide_percent?: number;
+  /** Previous capture shown as a camera guide when recapturing. */
+  recapture_reference_uri?: string;
   /** Existing server batch to append images to when resuming capture. */
   batch_id?: string;
   /** Orientation restored from the original capture session. */
@@ -148,6 +173,15 @@ export async function getBatchIdForImages(imageUris: string[]) {
   }
 }
 
+export async function getCaptureProgress(batchId: string): Promise<CaptureProgress | undefined> {
+  try {
+    const stored = await AsyncStorage.getItem(captureProgressKey(batchId));
+    return stored ? (JSON.parse(stored) as CaptureProgress) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function saveSessionOrientation(
   batchId: string,
   orientation?: CaptureOrientation
@@ -214,6 +248,7 @@ export type SessionUploadImageStatus = {
 };
 
 type StoredSessionUpload = PendingSessionUpload & {
+  sequenceOffset?: number;
   images: AuditResult[];
   options: SessionUploadOptions;
   batch?: UploadBatch;
@@ -297,6 +332,7 @@ async function parseJsonResponse<T>(response: Response, operation: string) {
 }
 
 export type SessionImageUrls = string[] & {
+  capturedAt?: string;
   batchId?: string;
   batch_id?: string;
   gtin?: string;
@@ -565,11 +601,13 @@ export async function uploadCompetitorImages(
   const normalizedGtin = String(gtin || '').trim();
   if (!normalizedGtin) throw new Error('Scan a valid product barcode first.');
 
-  const persistentImages = await Promise.all(
-    images.map(async (image) => ({
+  const persistentImages = await mapWithConcurrency(
+    images,
+    IMAGE_IO_CONCURRENCY,
+    async (image) => ({
       ...image,
       imageUri: await durableFiles.persist(image.imageUri),
-    }))
+    })
   );
   const job: StoredCompetitorUpload = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -718,8 +756,10 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
       }
     }
 
-    await Promise.all(
-      batch.uploads.map(async (target, index) => {
+    await mapWithConcurrency(
+      batch.uploads,
+      IMAGE_IO_CONCURRENCY,
+      async (target, index) => {
         const image = job.images[index];
         if (!image) throw new Error(`Local image ${index + 1} is missing.`);
 
@@ -737,7 +777,7 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
             `Uploading image ${index + 1} failed with HTTP ${uploadResponse.status}.`
           );
         }
-      })
+      }
     );
 
     if (locationPromise) {
@@ -833,7 +873,7 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
           dimension: image?.captureMetadata
             ? `${image.captureMetadata.width}x${image.captureMetadata.height}`
             : '',
-          seq_no: String(index + 1),
+          seq_no: String((job.sequenceOffset ?? 0) + index + 1),
           orientation:
             image?.orientation ?? job.options.capture_orientation ?? '',
           position: JSON.stringify(position),
@@ -907,27 +947,32 @@ async function recordFailure(job: StoredSessionUpload, error: unknown) {
 }
 
 /**
- * Persists and queues a session, obtains the real server batch ID, then
- * returns. Image PUTs and confirmation are intentionally detached so the
- * camera modal closes before the potentially long upload work completes.
+ * Persists and queues a session before returning its local images to the host.
+ * Sessions with an assigned batch ID register and upload in the background.
  */
 export async function uploadSessionImages(
   images: AuditResult[],
-  options: SessionUploadOptions
+  options: SessionUploadOptions,
+  captureProgress?: CaptureProgress
 ): Promise<SessionImageUrls> {
   if (images.length === 0) return [];
 
-  const persistentImages = await Promise.all(
-    images.map(async (image) => ({
+  const persistentImages = await mapWithConcurrency(
+    images,
+    IMAGE_IO_CONCURRENCY,
+    async (image) => ({
       ...image,
       imageUri: await durableFiles.persist(image.imageUri),
-    }))
+    })
   );
 
   const job: StoredSessionUpload = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     images: persistentImages,
     imageCount: persistentImages.length,
+    sequenceOffset: captureProgress
+      ? captureProgress.images.length - persistentImages.length
+      : undefined,
     options,
     attempts: 0,
     createdAt: new Date().toISOString(),
@@ -935,15 +980,40 @@ export async function uploadSessionImages(
   await saveQueue([...(await readQueue()), job]);
 
   let batch: UploadBatch | undefined;
-  try {
-    // The SDK creates batch_id before capture. StartUpload only registers that
-    // ID and returns upload targets for it.
-    batch = await createBatch(job);
-  } catch (error) {
-    await recordFailure(job, error);
+  if (!job.options.batch_id) {
+    try {
+      batch = await createBatch(job);
+    } catch (error) {
+      await recordFailure(job, error);
+    }
+  }
+
+  const batchId = job.options.batch_id || batch?.batch_id;
+  if (batchId && captureProgress) {
+    const durableUris = new Map(
+      images.map(({ imageUri }, index) => [imageUri, persistentImages[index]!.imageUri])
+    );
+    const durableUri = (uri: string) => durableUris.get(uri) ?? uri;
+    try {
+      await AsyncStorage.setItem(captureProgressKey(batchId), JSON.stringify({
+        ...captureProgress,
+        images: captureProgress.images.map(image => ({
+          ...image,
+          imageUri: durableUri(image.imageUri),
+        })),
+        currentStackImageUris: captureProgress.currentStackImageUris.map(durableUri),
+        previousStackImageUris: captureProgress.previousStackImageUris.map(durableUri),
+      }));
+    } catch (error) {
+      console.warn('[IR SDK][Session] Could not save recapture progress', error);
+    }
   }
 
   void processJob(job).catch(async (error) => {
+    console.warn('[IR SDK][Session] Upload queued for retry', {
+      batchId: job.options.batch_id || job.batch?.batch_id,
+      error: error instanceof Error ? error.message : String(error),
+    });
     try {
       await recordFailure(job, error);
     } catch {
@@ -953,7 +1023,7 @@ export async function uploadSessionImages(
   });
   return sessionResult(
     persistentImages.map(({ imageUri }) => imageUri),
-    job.options.batch_id || batch?.batch_id
+    batchId
   );
 }
 

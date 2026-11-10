@@ -99,6 +99,8 @@ static NSDictionary *IRFindHorizontalOverlap(
 
 - (void)ensureExifOrientation:(NSString *)uri
                   orientation:(NSString *)orientation
+                        width:(double)width
+                       height:(double)height
                       resolve:(RCTPromiseResolveBlock)resolve
                        reject:(RCTPromiseRejectBlock)reject
 {
@@ -121,8 +123,10 @@ static NSDictionary *IRFindHorizontalOverlap(
       return;
     }
 
-    NSInteger pixelWidth = [sourceProperties[(NSString *)kCGImagePropertyPixelWidth] integerValue];
-    NSInteger pixelHeight = [sourceProperties[(NSString *)kCGImagePropertyPixelHeight] integerValue];
+    NSInteger pixelWidth = width > 0 ? (NSInteger)width :
+      [sourceProperties[(NSString *)kCGImagePropertyPixelWidth] integerValue];
+    NSInteger pixelHeight = height > 0 ? (NSInteger)height :
+      [sourceProperties[(NSString *)kCGImagePropertyPixelHeight] integerValue];
     if (pixelWidth <= 0 || pixelHeight <= 0) {
       CFRelease(source);
       reject(@"E_EXIF_ORIENTATION", @"Unable to read captured image dimensions", nil);

@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ensureCapturedPhotoExifOrientation } from '../camera/capture';
 import { useAudit } from '../context/AuditContext';
 import { imageProcessing } from '../native/ImageProcessing';
 import type { ShelfPoint } from '../types/audit';
@@ -57,6 +58,9 @@ export function CropScreen() {
   const insets = useSafeAreaInsets();
   const {
     imageUri: uri,
+    blur,
+    captureMetadata,
+    orientation,
     setCrop,
     setBlur,
     saveCurrentImage,
@@ -73,6 +77,7 @@ export function CropScreen() {
   const [message, setMessage] = useState<string>();
   const [canvasSize, setCanvasSize] = useState({ width: 1, height: 1 });
   const [imageSize, setImageSize] = useState({ width: 1, height: 1 });
+  const [imageLoaded, setImageLoaded] = useState(false);
   const [previousImageSize, setPreviousImageSize] = useState({
     width: 1,
     height: 1,
@@ -140,6 +145,7 @@ export function CropScreen() {
         setImageSize({ width: imageWidth, height: imageHeight }),
       () => setImageSize({ width: 1, height: 1 })
     );
+    setImageLoaded(false);
     setPoints(INITIAL_POINTS);
     setChecking(true);
     setMessage('Checking image quality…');
@@ -168,6 +174,35 @@ export function CropScreen() {
       active = false;
     };
   }, [goToStep, setBlur, uri]);
+
+  // Start EXIF writing after the preview is displayed and its first quality
+  // analysis has finished, so it can run while the user adjusts the crop.
+  useEffect(() => {
+    if (
+      !uri ||
+      !imageLoaded ||
+      checking ||
+      !captureMetadata?.width ||
+      !captureMetadata?.height
+    ) {
+      return;
+    }
+    void ensureCapturedPhotoExifOrientation(
+      uri,
+      orientation,
+      captureMetadata.width,
+      captureMetadata.height
+    ).catch((error) => {
+      console.warn('[IR SDK][Camera] Background EXIF update failed', error);
+    });
+  }, [
+    captureMetadata?.height,
+    captureMetadata?.width,
+    checking,
+    imageLoaded,
+    orientation,
+    uri,
+  ]);
 
   useEffect(() => {
     if (!previousImageUri) return;
@@ -234,19 +269,47 @@ export function CropScreen() {
         height: (Math.max(...ys) - top) / 100,
       };
       setCrop(crop);
-      const blurResult = await imageProcessing.analyzeBlur(uri);
-      setBlur(blurResult);
+      // The initial quality pass already analyzed this same unchanged image.
+      // Reuse it instead of decoding the full-resolution photo a second time.
+      const blurResult = blur ?? (await imageProcessing.analyzeBlur(uri));
+      if (!blur) setBlur(blurResult);
       setIsBlurry(blurResult.isBlurry);
       setCropChecked(true);
       if (blurResult.isBlurry && !useBlurryImage) {
         setMessage('Photo may be blurred. Retake or use it anyway.');
       } else {
+        await ensureCapturedPhotoExifOrientation(
+          uri,
+          orientation,
+          captureMetadata?.width ?? imageSize.width,
+          captureMetadata?.height ?? imageSize.height
+        );
         setMessage(undefined);
         saveCurrentImage({ imageUri: uri, crop, blur: blurResult });
       }
     } catch (error) {
       console.error('IR SDK crop-coordinate save failed:', error);
       setMessage('Unable to save crop coordinates. Please try again.');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const useBlurryImageAnyway = async () => {
+    if (!uri || processing) return;
+    try {
+      setProcessing(true);
+      setMessage('Finishing image metadata…');
+      await ensureCapturedPhotoExifOrientation(
+        uri,
+        orientation,
+        captureMetadata?.width ?? imageSize.width,
+        captureMetadata?.height ?? imageSize.height
+      );
+      saveCurrentImage();
+    } catch (error) {
+      console.error('[IR SDK][Camera] Could not finish EXIF update', error);
+      setMessage('Unable to save image orientation. Please retry.');
     } finally {
       setProcessing(false);
     }
@@ -336,6 +399,16 @@ export function CropScreen() {
             resizeMode="stretch"
             resizeMethod="scale"
             fadeDuration={0}
+            onLoad={() => {
+              setImageLoaded(true);
+              const startedAt = Date.parse(captureMetadata?.appTimestamp ?? '');
+              if (Number.isFinite(startedAt)) {
+                console.info('[IR SDK][Camera] Preview performance', {
+                  preview: 'full-photo',
+                  shutterToPreviewMs: Date.now() - startedAt,
+                });
+              }
+            }}
           />
           <View pointerEvents="none" style={styles.grid}>
             <View style={[styles.gridV, styles.gridV1]} />
@@ -452,7 +525,7 @@ export function CropScreen() {
             disabled={processing}
             onPress={() => {
               if (cropChecked) {
-                saveCurrentImage();
+                void useBlurryImageAnyway();
                 return;
               }
               void applyCropAndCheck(true);

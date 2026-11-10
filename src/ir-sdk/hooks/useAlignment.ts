@@ -11,6 +11,7 @@ import type { CaptureOrientation } from '../types/audit';
 export type Alignment = {
   roll: number;
   pitch: number;
+  landscapePitchBaseline?: number;
   horizontalError: number;
   verticalError: number;
   heading: number;
@@ -36,7 +37,11 @@ const initial: Alignment = {
 
 const TOLERANCE = 3;
 
-export function useAlignment(active: boolean, orientation: CaptureOrientation) {
+export function useAlignment(
+  active: boolean,
+  orientation: CaptureOrientation,
+  savedLandscapePitchBaseline?: number
+) {
   const [alignment, setAlignment] = useState(initial);
 
   useEffect(() => {
@@ -48,7 +53,7 @@ export function useAlignment(active: boolean, orientation: CaptureOrientation) {
     setUpdateIntervalForType(SensorTypes.magnetometer, 100);
 
     let magneticHeading = 0;
-    let landscapePitchBaseline: number | undefined;
+    let landscapePitchBaseline = savedLandscapePitchBaseline;
     const magnetometerSub = magnetometer.subscribe((value) => {
       magneticHeading = (Math.atan2(value.y, value.x) * 180) / Math.PI;
     });
@@ -84,6 +89,7 @@ export function useAlignment(active: boolean, orientation: CaptureOrientation) {
       setAlignment({
         roll,
         pitch,
+        landscapePitchBaseline,
         horizontalError,
         verticalError,
         heading: magneticHeading,
@@ -100,7 +106,7 @@ export function useAlignment(active: boolean, orientation: CaptureOrientation) {
       gyroscopeSub.unsubscribe();
       accelerometerSub.unsubscribe();
     };
-  }, [active, orientation]);
+  }, [active, orientation, savedLandscapePitchBaseline]);
 
   return useMemo(() => alignment, [alignment]);
 }

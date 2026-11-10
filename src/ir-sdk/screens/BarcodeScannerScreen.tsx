@@ -1,15 +1,17 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   Camera,
   useCameraDevice,
   useCameraPermission,
-  useCodeScanner,
+  usePhotoOutput,
 } from 'react-native-vision-camera';
+import { useBarcodeScannerOutput, type TargetBarcodeFormat } from 'react-native-vision-camera-barcode-scanner';
 import IrSdk from '../../NativeIrSdk';
+import { imageProcessing } from '../native/ImageProcessing';
 import { checkCompetitorGtinExists } from '../services/competitorGtin';
 
-const PRODUCT_BARCODE_TYPES = ['ean-8', 'ean-13', 'upc-a', 'code-128', 'itf'] as const;
+const PRODUCT_BARCODE_TYPES = ['ean-8', 'ean-13', 'upc-a', 'code-128', 'itf'] satisfies TargetBarcodeFormat[];
 
 function getGtinValidationError(value: string) {
   if (!/^\d+$/.test(value)) return 'Barcode must contain numbers only.';
@@ -37,7 +39,7 @@ export function BarcodeScannerScreen({
   capturedGtins?: string[];
 }) {
   const device = useCameraDevice('back');
-  const camera = useRef<Camera>(null);
+  const photoOutput = usePhotoOutput();
   const { hasPermission, requestPermission } = useCameraPermission();
   const handled = useRef(false);
   const [checking, setChecking] = useState(false);
@@ -49,7 +51,14 @@ export function BarcodeScannerScreen({
   const [manualEntryVisible, setManualEntryVisible] = useState(false);
   const [pendingBarcodeImageUri, setPendingBarcodeImageUri] = useState('');
   const [duplicateBarcodeImageUri, setDuplicateBarcodeImageUri] = useState('');
-  const [barcodeCapturePending, setBarcodeCapturePending] = useState(false);
+  const captureInProgress = useRef(false);
+  const retryAfter = useRef(0);
+  const [photoStage, setPhotoStage] = useState<'capturing' | 'checking-blur'>();
+  const photoStatus = photoStage === 'checking-blur'
+    ? 'Checking barcode photo for blur…'
+    : photoStage === 'capturing'
+      ? 'Capturing barcode photo…'
+      : checking ? 'Checking product…' : undefined;
 
   const validateScannedGtin = async (
     value: string,
@@ -142,21 +151,37 @@ export function BarcodeScannerScreen({
   };
 
   const captureBarcodePhoto = async (gtin: string) => {
-    setBarcodeCapturePending(true);
+    if (captureInProgress.current) return;
+    captureInProgress.current = true;
+    setPhotoStage('capturing');
+    setPendingBarcodeImageUri('');
+    setScanError('');
+    let imageUri: string | undefined;
+    let accepted = false;
     try {
-      const photo = await camera.current?.takePhoto({
-        flash: 'off',
+      const photo = await photoOutput.capturePhotoToFile({
+        flashMode: 'off',
         enableShutterSound: false,
-      });
-      if (!photo) return;
-      const expectedOrientation = photo.orientation.startsWith('landscape')
+        enableDistortionCorrection: false,
+      }, {});
+      imageUri = `file://${photo.filePath}`;
+      setPhotoStage('checking-blur');
+      const blur = await imageProcessing.analyzeBlur(imageUri);
+      if (blur.isBlurry) {
+        setScanError('Barcode photo is blurry. Keep the barcode in frame for another photo.');
+        return;
+      }
+      const expectedOrientation = photo.orientation === 'left' || photo.orientation === 'right'
         ? 'landscape'
         : 'portrait';
       const exifOrientationTag = await IrSdk.ensureExifOrientation(
-        `file://${photo.path}`,
-        expectedOrientation
+        imageUri,
+        expectedOrientation,
+        photo.width,
+        photo.height
       );
-      setPendingBarcodeImageUri(`file://${photo.path}`);
+      accepted = true;
+      setPendingBarcodeImageUri(imageUri);
       console.info('[IR SDK][Competitor GTIN] Barcode photo captured', {
         gtin,
         width: photo.width,
@@ -165,12 +190,20 @@ export function BarcodeScannerScreen({
         exifOrientationTag,
       });
     } catch (error) {
+      setScanError('Could not verify the barcode photo. Keep the barcode in frame.');
       console.warn(
         '[IR SDK][Competitor GTIN] Automatic barcode photo capture failed',
         error
       );
     } finally {
-      setBarcodeCapturePending(false);
+      if (!accepted) {
+        if (imageUri) void IrSdk.deleteFile(imageUri).catch(() => undefined);
+        // Let autofocus settle before accepting another scan for the retake.
+        retryAfter.current = Date.now() + 700;
+        handled.current = false;
+      }
+      captureInProgress.current = false;
+      setPhotoStage(undefined);
     }
   };
 
@@ -209,20 +242,21 @@ export function BarcodeScannerScreen({
     await captureBarcodePhoto(normalizedGtin);
   };
 
-  const codeScanner = useCodeScanner({
-    codeTypes: [...PRODUCT_BARCODE_TYPES],
-    onCodeScanned: (codes) => {
-      if (handled.current) return;
-      const productBarcode = codes.find(({ type }) =>
+  const codeScanner = useBarcodeScannerOutput({
+    barcodeFormats: PRODUCT_BARCODE_TYPES,
+    onError: (error) => console.warn('[IR SDK][Competitor GTIN] Barcode scanner failed', error),
+    onBarcodeScanned: (codes) => {
+      if (handled.current || Date.now() < retryAfter.current) return;
+      const productBarcode = codes.find(({ format }) =>
         PRODUCT_BARCODE_TYPES.includes(
-          type as (typeof PRODUCT_BARCODE_TYPES)[number]
+          format as (typeof PRODUCT_BARCODE_TYPES)[number]
         )
       );
       // Android scanners can occasionally report formats outside the requested
       // list. Never accept QR (or any other 2D format) at callback level.
-      if (!productBarcode || productBarcode.type === 'qr') return;
+      if (!productBarcode) return;
 
-      const value = String(productBarcode.value || '').trim();
+      const value = String(productBarcode.rawValue || '').trim();
       const validationError = getGtinValidationError(value);
       if (validationError) {
         setScanError(validationError);
@@ -230,9 +264,15 @@ export function BarcodeScannerScreen({
       }
       setScanError('');
       handled.current = true;
-      void checkGtinThenCapture(value);
+      if (value === pendingGtin && !pendingBarcodeImageUri) {
+        void captureBarcodePhoto(value);
+      } else {
+        void checkGtinThenCapture(value);
+      }
     },
   });
+
+  const outputs = useMemo(() => [photoOutput, codeScanner], [photoOutput, codeScanner]);
 
   if (!hasPermission) {
     return (
@@ -253,12 +293,10 @@ export function BarcodeScannerScreen({
   return (
     <View style={styles.page}>
       <Camera
-        ref={camera}
         style={StyleSheet.absoluteFill}
         device={device}
         isActive
-        photo
-        codeScanner={codeScanner}
+        outputs={outputs}
       />
       <View style={styles.scrim} />
       <View style={styles.header}>
@@ -275,46 +313,20 @@ export function BarcodeScannerScreen({
         <View style={styles.scanLine} />
       </View>
       <View style={styles.hintCard}>
-        <Text style={styles.hintTitle}>Place barcode inside the frame</Text>
+        {photoStatus && <ActivityIndicator color="#27b4ed" />}
+        <Text style={styles.hintTitle}>
+          {photoStatus || 'Place barcode inside the frame'}
+        </Text>
         <Text style={scanError ? styles.scanErrorText : styles.hintText}>
           {scanError || 'A barcode photo is captured automatically after scanning.'}
         </Text>
       </View>
-      {checking && (
-        <View style={styles.validationOverlay}>
-          <View style={styles.validationCard}>
-            <ActivityIndicator size="large" color="#168fbe" />
-            <Text style={styles.validationTitle}>Checking product…</Text>
-          </View>
-        </View>
-      )}
-      {!!pendingGtin && barcodeCapturePending && (
-        <View style={styles.validationOverlay}>
-          <View style={styles.validationCard}>
-            <ActivityIndicator size="large" color="#168fbe" />
-            <Text style={styles.validationTitle}>Capturing barcode photo…</Text>
-          </View>
-        </View>
-      )}
-      {!!pendingGtin && !barcodeCapturePending && (
+      {!!pendingGtin && !!pendingBarcodeImageUri && !photoStage && !checking && (
         <View style={styles.validationOverlay}>
           <View style={styles.duplicateCard}>
             <Text style={styles.confirmationEyebrow}>BARCODE DETECTED</Text>
             <Text style={styles.confirmationNumber}>{pendingGtin}</Text>
             <Text style={styles.duplicateText}>Is this barcode number correct?</Text>
-            {!pendingBarcodeImageUri && (
-              <>
-                <Text style={styles.scanErrorText}>
-                  {scanError || 'Barcode photo is required to continue.'}
-                </Text>
-                <Pressable
-                  style={[styles.confirmationButton, styles.retryPhotoButton]}
-                  onPress={() => void captureBarcodePhoto(pendingGtin)}
-                >
-                  <Text style={styles.retryPhotoText}>Retry barcode photo</Text>
-                </Pressable>
-              </>
-            )}
             <View style={styles.confirmationActions}>
               <Pressable
                 style={[styles.confirmationButton, styles.noButton]}
@@ -323,12 +335,7 @@ export function BarcodeScannerScreen({
                 <Text style={styles.noButtonText}>No</Text>
               </Pressable>
               <Pressable
-                disabled={!pendingBarcodeImageUri}
-                style={[
-                  styles.confirmationButton,
-                  styles.yesButton,
-                  !pendingBarcodeImageUri && styles.disabledButton,
-                ]}
+                style={[styles.confirmationButton, styles.yesButton]}
                 onPress={confirmScannedBarcode}
               >
                 <Text style={styles.primaryButtonText}>Yes, confirm</Text>
@@ -406,8 +413,6 @@ const styles = StyleSheet.create({
   secondaryButtonText: { color: '#168fbe', fontWeight: '700' },
   cancel: { color: '#fff', marginTop: 22 },
   validationOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,0.64)', alignItems: 'center', justifyContent: 'center', padding: 24 },
-  validationCard: { width: '100%', maxWidth: 330, borderRadius: 20, padding: 26, backgroundColor: '#fff', alignItems: 'center' },
-  validationTitle: { marginTop: 14, color: '#243844', fontSize: 17, fontWeight: '700' },
   duplicateCard: { width: '100%', maxWidth: 350, borderRadius: 22, padding: 24, backgroundColor: '#fff', alignItems: 'center' },
   warningCircle: { width: 58, height: 58, borderRadius: 29, backgroundColor: '#fff0e8', alignItems: 'center', justifyContent: 'center' },
   warningIcon: { color: '#dc5c24', fontSize: 34, lineHeight: 38, fontWeight: '800' },
@@ -420,9 +425,6 @@ const styles = StyleSheet.create({
   noButton: { borderWidth: 1, borderColor: '#b9c7ce', backgroundColor: '#f3f7f9' },
   noButtonText: { color: '#405560', fontWeight: '800' },
   yesButton: { backgroundColor: '#168fbe' },
-  disabledButton: { opacity: 0.45 },
-  retryPhotoButton: { marginBottom: 12, borderWidth: 1, borderColor: '#168fbe' },
-  retryPhotoText: { color: '#168fbe', fontWeight: '800' },
   barcodeInput: { width: '100%', height: 52, borderWidth: 1.5, borderColor: '#8bc9e2', borderRadius: 12, paddingHorizontal: 15, color: '#1d303b', fontSize: 18, fontWeight: '700', letterSpacing: 1 },
   manualError: { alignSelf: 'flex-start', color: '#c43d3d', fontSize: 12, fontWeight: '700', marginTop: 7 },
   fullWidthButton: { width: '100%', alignItems: 'center', marginTop: 16 },

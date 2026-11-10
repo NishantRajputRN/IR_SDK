@@ -2,7 +2,12 @@ import { TurboModuleRegistry, type TurboModule } from 'react-native';
 
 export interface Spec extends TurboModule {
   multiply(a: number, b: number): number;
-  ensureExifOrientation(uri: string, orientation: string): Promise<number>;
+  ensureExifOrientation(
+    uri: string,
+    orientation: string,
+    width: number,
+    height: number
+  ): Promise<number>;
   persistFile(uri: string): Promise<string>;
   deleteFile(uri: string): Promise<boolean>;
   cropImage(
