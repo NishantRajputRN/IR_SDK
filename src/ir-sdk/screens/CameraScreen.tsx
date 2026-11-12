@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
+  Alert,
+  AppState,
   Platform,
+  Animated,
+  Image,
   Pressable,
   StyleSheet,
   Text,
@@ -16,14 +19,21 @@ import {
   type CameraRef,
   useCameraPermission,
 } from 'react-native-vision-camera';
-import { NativeNitroImage, type Image as CameraPreviewImage } from 'react-native-nitro-image';
 import Orientation, { OrientationType } from 'react-native-orientation-locker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import NativeIrSdk from '../../NativeIrSdk';
+import { imageProcessing } from '../native/ImageProcessing';
 import { CameraOverlay } from '../components/CameraOverlay';
 import { ActionButton } from '../components/ui';
 import { useAlignment } from '../hooks/useAlignment';
 import { useAudit } from '../context/AuditContext';
 import { captureShelfPhoto, ensureCapturedPhotoExifOrientation } from '../camera/capture';
+import {
+  createImageFingerprint,
+  DUPLICATE_SIMILARITY_THRESHOLD,
+  imageSimilarity,
+  verifyDuplicateMatch,
+} from '../camera/duplicateDetection';
 
 function toLocalIsoTimestamp(date: Date) {
   const pad = (value: number, length = 2) =>
@@ -42,23 +52,6 @@ function toLocalIsoTimestamp(date: Date) {
   );
 }
 
-function alignmentInstruction(
-  horizontalGuidance: 'left' | 'right' | 'steady',
-  verticalGuidance: 'up' | 'down' | 'steady'
-): string {
-  const parts: string[] = [];
-  if (horizontalGuidance !== 'steady') {
-    parts.push(horizontalGuidance);
-  }
-  if (verticalGuidance !== 'steady') {
-    parts.push(verticalGuidance);
-  }
-  if (parts.length === 0) {
-    return 'Aligned — capture when ready.';
-  }
-  return `Move phone ${parts.join(' and ')} to align the shelf.`;
-}
-
 export function CameraScreen() {
   const insets = useSafeAreaInsets();
   const {
@@ -72,6 +65,7 @@ export function CameraScreen() {
     onClose,
     onFinish,
     capturedImages,
+    undoLastCapture,
     resumedImageCount,
     captureDirection,
     captureFlowLocked,
@@ -83,14 +77,16 @@ export function CameraScreen() {
   const { hasPermission, requestPermission } = useCameraPermission();
   const devices = useCameraDevices();
   const camera = useRef<CameraRef>(null);
+  const captureFlash = useRef(new Animated.Value(0)).current;
+  useEffect(() => () => captureFlash.stopAnimation(), [captureFlash]);
   const [flash, setFlash] = useState<'off' | 'on'>('off');
   const [cameraReady, setCameraReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const activeCapture = useRef<number | null>(null);
-  const [quickPreview, setQuickPreview] = useState<CameraPreviewImage>();
   useEffect(() => () => { activeCapture.current = null; }, []);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string>();
+  const [duplicateMatchPercent, setDuplicateMatchPercent] = useState<number | null>();
   const [deviceOrientation, setDeviceOrientation] = useState<OrientationType>();
   const [cameraViewport, setCameraViewport] = useState<{
     width: number;
@@ -111,7 +107,6 @@ export function CameraScreen() {
   const photoOutput = usePhotoOutput({
     targetResolution,
     qualityPrioritization: 'quality',
-    previewImageTargetSize: device?.supportsPreviewImage ? { width: 768, height: 768 } : undefined,
   });
   const outputs = useMemo(() => [photoOutput], [photoOutput]);
 
@@ -166,7 +161,7 @@ export function CameraScreen() {
   const canUpload = isProductFrontBackCapture
     ? hasBarcodeImage && hasFacingImage
     : capturedImages.length - resumedImageCount >= requiredImageCount;
-  const ghostPercent = 20;
+  const ghostPercent = 30;
   const previewHeight = isLandscape ? height : Math.max(360, height - 227);
   const landscapeControlsWidth = 76;
   const landscapeControlsRight = 20 + insets.right;
@@ -420,8 +415,90 @@ export function CameraScreen() {
     };
   }, []);
 
+  const overlapReference = Platform.OS === 'android' && !isProductFrontBackCapture &&
+    ghostGuideDirection ? ghostImageUri : undefined;
+  const [liveOverlap, setLiveOverlap] = useState<{
+    reference: string;
+    direction: typeof ghostGuideDirection;
+    landscape: boolean;
+    matches: boolean;
+  }>();
+
+  useEffect(() => {
+    setLiveOverlap(undefined);
+    if (!overlapReference || !cameraReady || !hasPermission || !device ||
+        busy || wrongOrientation || directionRequired) return;
+
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const checkOverlap = async () => {
+      let snapshotPath: string | undefined;
+      let panoramaPath: string | undefined;
+      try {
+        if (AppState.currentState !== 'active' || !camera.current) {
+          if (!stopped) setLiveOverlap(undefined);
+          return;
+        }
+        const snapshot = await camera.current.takeSnapshot();
+        if (stopped) return;
+        // The landscape snapshot includes the letterbox around the camera image.
+        const contentWidth = Math.min(snapshot.width, Math.round(snapshot.height * landscapePreviewAspect));
+        const contentHeight = Math.min(snapshot.height, Math.round(snapshot.width / landscapePreviewAspect));
+        const left = Math.floor((snapshot.width - contentWidth) / 2);
+        const top = Math.floor((snapshot.height - contentHeight) / 2);
+        const frame = isLandscape && (left > 0 || top > 0)
+          ? snapshot.crop(left, top, left + contentWidth, top + contentHeight)
+          : snapshot;
+        const scale = Math.min(1, 1200 / Math.max(frame.width, frame.height));
+        snapshotPath = await frame.resize(
+          Math.round(frame.width * scale),
+          Math.round(frame.height * scale)
+        ).saveToTemporaryFileAsync('jpg', 85);
+        if (stopped) return;
+        const result = await imageProcessing.stitchImages([overlapReference, snapshotPath], 10);
+        panoramaPath = result.combinedImagePath;
+        if (!stopped) setLiveOverlap({
+          reference: overlapReference, direction: ghostGuideDirection,
+          landscape: isLandscape, matches: true,
+        });
+      } catch (error) {
+        if (!stopped) {
+          const insufficientOverlap = error instanceof Error && /insufficient overlap/i.test(error.message);
+          if (!insufficientOverlap) console.warn('[IR SDK][Camera] Live overlap check failed', error);
+          setLiveOverlap(insufficientOverlap
+            ? { reference: overlapReference, direction: ghostGuideDirection,
+                landscape: isLandscape, matches: false }
+            : undefined);
+        }
+      } finally {
+        await Promise.all([snapshotPath, panoramaPath].map(async (path) => {
+          if (path) await NativeIrSdk.deleteFile(path).catch(() => {});
+        }));
+        if (!stopped) timer = setTimeout(checkOverlap, 500);
+      }
+    };
+    timer = setTimeout(checkOverlap, 300);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [overlapReference, ghostGuideDirection, isLandscape, cameraReady, hasPermission,
+    device, busy, wrongOrientation, directionRequired, landscapePreviewAspect]);
+
+  const overlapMatches = liveOverlap?.reference === overlapReference &&
+    liveOverlap?.direction === ghostGuideDirection && liveOverlap?.landscape === isLandscape
+    ? liveOverlap?.matches : undefined;
+  const showOverlapFailure = Boolean(overlapReference) && overlapMatches === false;
+  const showTiltBorder = hasPermission && Boolean(device) && !alignment.isAligned &&
+    (alignment.horizontalError !== 0 || alignment.verticalError !== 0);
+  const showAlignedBorder = hasPermission && Boolean(device) && alignment.isAligned &&
+    (!overlapReference || overlapMatches === true);
+  const captureDisabled = !device || !cameraReady || busy ||
+    wrongOrientation || directionRequired || showTiltBorder;
+
   const capture = async () => {
-    if (activeCapture.current) return;
+    if (showTiltBorder) return;
+    if (activeCapture.current || duplicateMatchPercent !== undefined) return;
     if (!hasPermission) {
       setError('Allow camera access before capturing.');
       return;
@@ -430,30 +507,76 @@ export function CameraScreen() {
       setError('Camera is not ready yet.');
       return;
     }
-    // An automatically captured barcode does not count as a manual photo.
-    const reviewCapture = capturedImages.every((image) => image.imageRole === 'barcode');
-    const currentCamera = camera.current;
     const shot = Date.now();
     activeCapture.current = shot;
     setBusy(true);
     setError(undefined);
     try {
       const appTimestamp = toLocalIsoTimestamp(new Date(shot));
-      const showPreview = (image: CameraPreviewImage) => {
-        if (activeCapture.current === shot) setQuickPreview(image);
-      };
-      const photoPromise = captureShelfPhoto(
+      const photo = await captureShelfPhoto(
         photoOutput,
         canUseFlash && device?.hasFlash ? flash : 'off',
-        captureOrientation,
-        reviewCapture && device?.supportsPreviewImage
-          ? { onPreviewImageAvailable: showPreview }
-          : {}
+        captureOrientation
       );
-      if (reviewCapture && Platform.OS === 'android' && !device?.supportsPreviewImage) {
-        void currentCamera.takeSnapshot().then(showPreview).catch(() => undefined);
+      if (activeCapture.current !== shot) return;
+      // Fingerprint the photo in its final orientation.
+      await ensureCapturedPhotoExifOrientation(
+        photo.imageUri,
+        captureOrientation,
+        photo.width,
+        photo.height
+      );
+      if (activeCapture.current !== shot) return;
+      const references = capturedImages
+        .filter(image => image.imageRole !== 'barcode')
+        .map(image => ({
+          uri: image.imageUri,
+          fingerprint: image.captureMetadata?.duplicateFingerprint,
+        }));
+      if (references.length === 0 && recaptureReferenceUri) {
+        references.push({ uri: recaptureReferenceUri, fingerprint: undefined });
       }
-      const photo = await photoPromise;
+      let duplicateFingerprint: string | undefined;
+      try {
+        duplicateFingerprint = await createImageFingerprint(photo.imageUri);
+      } catch (error) {
+        console.warn('[IR SDK][Camera] Could not check photo for duplicates', error);
+        if (activeCapture.current !== shot) return;
+        if (references.length > 0) {
+          Alert.alert('Could not check photo', 'Please retake the photo.', [{ text: 'Retake' }]);
+          return;
+        }
+      }
+      if (duplicateFingerprint) {
+        for (const reference of references.reverse()) {
+          const confirmed = await verifyDuplicateMatch(photo.imageUri, reference.uri);
+          if (activeCapture.current !== shot) return;
+          if (confirmed !== undefined) {
+            console.info('[IR SDK][Camera] XFeat duplicate comparison', { confirmed });
+          }
+          if (confirmed === true) {
+            setDuplicateMatchPercent(null);
+            return;
+          }
+
+          // A negative feature match can miss near-identical framing.
+          const fingerprint = reference.fingerprint ??
+            await createImageFingerprint(reference.uri).catch(error => {
+              console.warn('[IR SDK][Camera] Duplicate reference could not be read', error);
+              return undefined;
+            });
+          if (activeCapture.current !== shot) return;
+          if (!fingerprint) continue;
+          const score = imageSimilarity(duplicateFingerprint, fingerprint);
+          console.info('[IR SDK][Camera] Duplicate area comparison', {
+            matchPercent: Math.round(score * 100),
+            thresholdPercent: DUPLICATE_SIMILARITY_THRESHOLD * 100,
+          });
+          if (score < DUPLICATE_SIMILARITY_THRESHOLD) continue;
+          setDuplicateMatchPercent(Math.round(score * 100));
+          return;
+        }
+      }
       if (activeCapture.current !== shot) return;
       if (!orientationSelected) {
         setOrientation(captureOrientation);
@@ -468,6 +591,7 @@ export function CameraScreen() {
         width: photo.width,
         height: photo.height,
         zoomLevel: 1,
+        duplicateFingerprint,
         landscapePitchBaseline: alignment.landscapePitchBaseline,
         direction: captureDirection,
         overlapValues: {
@@ -477,24 +601,19 @@ export function CameraScreen() {
           bottom: 0,
         } as const,
       };
-      if (reviewCapture) {
-        setImage(photo.imageUri, captureMetadata);
-        goToStep('crop');
-      } else {
-        await ensureCapturedPhotoExifOrientation(
-          photo.imageUri,
-          captureOrientation,
-          photo.width,
-          photo.height
-        );
-        if (activeCapture.current !== shot) return;
-        setImage(photo.imageUri, captureMetadata);
-        saveCurrentImage({
-          imageUri: photo.imageUri,
-          captureMetadata,
-          orientation: captureOrientation,
-        });
-      }
+      setImage(photo.imageUri, captureMetadata);
+      saveCurrentImage({
+        imageUri: photo.imageUri,
+        captureMetadata,
+        orientation: captureOrientation,
+      });
+      captureFlash.stopAnimation();
+      captureFlash.setValue(0.36);
+      Animated.timing(captureFlash, {
+        toValue: 0,
+        duration: 220,
+        useNativeDriver: true,
+      }).start();
     } catch (captureError) {
       if (activeCapture.current !== shot) return;
       setError(
@@ -506,17 +625,16 @@ export function CameraScreen() {
     } finally {
       if (activeCapture.current === shot) {
         activeCapture.current = null;
-        setQuickPreview(undefined);
         setBusy(false);
       }
     }
   };
 
   const closeCamera = () => {
-    Orientation.unlockAllOrientations();
     if (onClose) {
       onClose();
     } else {
+      Orientation.unlockAllOrientations();
       goToStep('camera');
     }
   };
@@ -557,14 +675,9 @@ export function CameraScreen() {
 
   const instruction =
     error ??
-    (directionRequired
-      ? 'Select the direction for the next image.'
-      : !hasRequestedCamera && device
+    (!hasRequestedCamera && device
       ? 'Rear camera unavailable — using the available camera.'
-      : alignmentInstruction(
-          alignment.horizontalGuidance,
-          alignment.verticalGuidance
-        ));
+      : undefined);
 
   const cameraPreview =
     hasPermission && device ? (
@@ -612,37 +725,78 @@ export function CameraScreen() {
       </View>
     );
 
-  const capturedPreview = quickPreview && (
+  const duplicatePhotoPopup = duplicateMatchPercent !== undefined && (
     <View
-      pointerEvents="none"
+      style={[styles.orientationScrim, styles.duplicatePhotoScrim]}
+      accessibilityViewIsModal
+    >
+      <View style={styles.orientationDialog}>
+        <View style={styles.warningIconWrap} accessible={false}>
+          <Text style={styles.warningIcon}>!</Text>
+        </View>
+        <Text accessibilityRole="header" style={styles.warningTitle}>
+          Duplicate photo
+        </Text>
+        <Text style={styles.duplicateMatch}>
+          {duplicateMatchPercent === null ? 'Visual match' : `${duplicateMatchPercent}% match`}
+        </Text>
+        <Text style={styles.warningBody}>
+          This photo repeats part of a previous capture. Move the camera to
+          include more of the shelf, then retake.
+        </Text>
+        <View style={styles.duplicateRetake}>
+          <ActionButton label="Retake" onPress={() => setDuplicateMatchPercent(undefined)} />
+        </View>
+      </View>
+    </View>
+  );
+
+  const undoButton = undoLastCapture && (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Delete last captured photo"
+      disabled={busy || uploading}
       style={[
-        StyleSheet.absoluteFill,
-        styles.capturedPreview,
-        isLandscape && { right: landscapeCameraRight },
+        styles.landscapeClose,
+        styles.undoButton,
+        !isLandscape && styles.portraitUndoButton,
+        (busy || uploading) && styles.disabled,
       ]}
-      onLayout={() => {
-        if (activeCapture.current !== null) {
-          console.info('[IR SDK][Camera] Preview performance', {
-            preview: 'early-photo',
-            shutterToPreviewLayoutMs: Date.now() - activeCapture.current,
-          });
-        }
+      onPress={() => {
+        if (activeCapture.current || uploading) return;
+        Alert.alert('Delete last photo?', 'This removes the most recently captured photo from this session.', [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Delete photo', style: 'destructive', onPress: undoLastCapture },
+        ]);
       }}
     >
-      <NativeNitroImage
-        image={quickPreview}
-        resizeMode={isLandscape ? 'contain' : 'cover'}
-        style={StyleSheet.absoluteFill}
-      />
-    </View>
+      <View pointerEvents="none" style={[styles.undoIcon, !isLandscape && styles.portraitUndoIcon]}>
+        <View style={styles.undoCurve} />
+        <View style={styles.undoArrowhead} />
+      </View>
+    </Pressable>
   );
 
   if (isLandscape) {
     return (
       <View style={styles.landscapePage}>
         {cameraPreview}
-        {capturedPreview}
         {overlapGuide}
+        <Animated.View pointerEvents="none" style={[styles.captureFlash, {
+          left: landscapeVisiblePreviewLeft,
+          top: landscapePreviewTop,
+          width: landscapeVisiblePreviewWidth,
+          height: landscapePreviewHeight,
+          opacity: captureFlash,
+        }]} />
+        {(showTiltBorder || showOverlapFailure || showAlignedBorder) && (
+          <View pointerEvents="none" style={[styles.tiltPreviewBorder, showAlignedBorder && styles.alignedPreviewBorder, {
+            left: landscapeVisiblePreviewLeft,
+            top: landscapePreviewTop,
+            width: landscapeVisiblePreviewWidth,
+            height: landscapePreviewHeight,
+          }]} />
+        )}
         <CameraOverlay
           alignment={alignment}
           orientation={captureOrientation}
@@ -683,36 +837,6 @@ export function CameraScreen() {
           >
             <Text style={styles.landscapeCloseText}>×</Text>
           </Pressable>
-          <View style={styles.landscapeMeta}>
-            <Text numberOfLines={1} style={styles.metaText}>
-              {metadata.storeName}
-            </Text>
-            <Text numberOfLines={1} style={styles.metaSubtext}>
-              {metadata.shelfType} · Photo {metadata.imageCounter}
-            </Text>
-          </View>
-        </View>
-
-        <Text
-          numberOfLines={2}
-          style={[
-            styles.landscapeInstruction,
-            { bottom: 20 + insets.bottom },
-          ]}
-        >
-          {instruction}
-        </Text>
-
-        <View
-          style={[
-            styles.landscapeControls,
-            {
-              right: landscapeControlsRight,
-              top: insets.top,
-              bottom: insets.bottom,
-            },
-          ]}
-        >
           <Pressable
             accessibilityLabel="Toggle flash"
             disabled={!canUseFlash}
@@ -724,14 +848,36 @@ export function CameraScreen() {
               {flash === 'on' ? 'ON' : 'OFF'}
             </Text>
           </Pressable>
+        </View>
+
+        {instruction && <Text
+          numberOfLines={2}
+          style={[
+            styles.landscapeInstruction,
+            { bottom: 20 + insets.bottom },
+          ]}
+        >
+          {instruction}
+        </Text>}
+
+        <View
+          style={[
+            styles.landscapeControls,
+            {
+              right: landscapeControlsRight,
+              top: insets.top,
+              bottom: insets.bottom,
+            },
+          ]}
+        >
+          {undoButton || <View style={styles.landscapeUndoSlot} />}
           <Pressable
-            disabled={!device || !cameraReady || busy || wrongOrientation || directionRequired}
+            disabled={captureDisabled}
             accessibilityLabel="Capture photo"
             onPress={capture}
             style={[
               styles.landscapeShutterRing,
-              (!device || !cameraReady || busy || wrongOrientation || directionRequired) &&
-                styles.disabled,
+              captureDisabled && styles.disabled,
             ]}
           >
             <View style={styles.landscapeShutter}>
@@ -763,26 +909,24 @@ export function CameraScreen() {
           )}
           {canUpload && onFinish ? (
             <Pressable
+              accessibilityRole="button"
               accessibilityLabel={`Upload ${capturedImages.length} captured images`}
+              accessibilityState={{ busy: uploading, disabled: uploading || busy }}
               disabled={uploading || busy}
               hitSlop={12}
               onPress={uploadImages}
-              style={[
+              style={({ pressed }) => [
                 styles.cameraUploadButton,
                 styles.landscapeUploadButton,
+                pressed && styles.uploadPressed,
                 (uploading || busy) && styles.disabled,
               ]}
             >
               {uploading ? (
                 <ActivityIndicator color="#fff" size="small" />
               ) : (
-                <View style={styles.landscapeUploadIconCircle}>
-                  <Text style={styles.cameraUploadIcon}>↑</Text>
-                </View>
+                <UploadIcon />
               )}
-              <Text style={styles.cameraUploadLabel}>
-                {uploading ? 'Uploading' : 'Upload'}
-              </Text>
             </Pressable>
           ) : (
             <View style={styles.landscapeSideControl} />
@@ -809,6 +953,7 @@ export function CameraScreen() {
             </View>
           </View>
         )}
+        {duplicatePhotoPopup}
       </View>
     );
   }
@@ -816,7 +961,7 @@ export function CameraScreen() {
   return (
     <View style={styles.page}>
       <View style={styles.header}>
-        <View style={styles.headerSpacer} />
+        <View style={styles.portraitUndoSlot}>{undoButton}</View>
         <Pressable
           accessibilityLabel="Toggle flash"
           disabled={!canUseFlash}
@@ -846,8 +991,11 @@ export function CameraScreen() {
       )}
       <View style={styles.preview}>
         {cameraPreview}
-        {capturedPreview}
         {overlapGuide}
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.captureFlash, { opacity: captureFlash }]} />
+        {(showTiltBorder || showOverlapFailure || showAlignedBorder) && (
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.tiltPreviewBorder, showAlignedBorder && styles.alignedPreviewBorder]} />
+        )}
         <CameraOverlay
           alignment={alignment}
           orientation={captureOrientation}
@@ -900,13 +1048,12 @@ export function CameraScreen() {
         )}
         <View style={styles.captureColumn}>
           <Pressable
-            disabled={!device || !cameraReady || busy || wrongOrientation || directionRequired}
+            disabled={captureDisabled}
             accessibilityLabel="Capture photo"
             onPress={capture}
             style={[
               styles.shutterRing,
-              (!device || !cameraReady || busy || wrongOrientation || directionRequired) &&
-                styles.disabled,
+              captureDisabled && styles.disabled,
             ]}
           >
             <View style={styles.shutter}>
@@ -916,25 +1063,23 @@ export function CameraScreen() {
         </View>
         {canUpload && onFinish ? (
           <Pressable
+            accessibilityRole="button"
             accessibilityLabel={`Upload ${capturedImages.length} captured images`}
+            accessibilityState={{ busy: uploading, disabled: uploading || busy }}
             disabled={uploading || busy}
             hitSlop={12}
             onPress={uploadImages}
-            style={[
+            style={({ pressed }) => [
               styles.cameraUploadButton,
+              pressed && styles.uploadPressed,
               (uploading || busy) && styles.disabled,
             ]}
           >
             {uploading ? (
               <ActivityIndicator color="#fff" size="small" />
             ) : (
-              <View style={styles.cameraUploadIconCircle}>
-                <Text style={styles.cameraUploadIcon}>↑</Text>
-              </View>
+              <UploadIcon />
             )}
-            <Text style={styles.cameraUploadLabel}>
-              {uploading ? 'Uploading' : 'Upload'}
-            </Text>
           </Pressable>
         ) : (
           <View style={styles.sideControl} />
@@ -963,16 +1108,30 @@ export function CameraScreen() {
           </View>
         </View>
       )}
+      {duplicatePhotoPopup}
+    </View>
+  );
+}
+
+function UploadIcon() {
+  return (
+    <View pointerEvents="none" style={styles.uploadIcon}>
+      <View style={styles.uploadArrowhead} />
+      <View style={styles.uploadArrowStem} />
+      <View style={styles.uploadTray} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  capturedPreview: {
-    backgroundColor: '#000',
-    overflow: 'hidden',
-    zIndex: 14,
+  captureFlash: { position: 'absolute', backgroundColor: '#fff' },
+  tiltPreviewBorder: {
+    position: 'absolute',
+    borderWidth: 2,
+    borderRadius: 10,
+    borderColor: '#ff7474',
   },
+  alignedPreviewBorder: { borderColor: '#a4f5b6' },
   page: { flex: 1, backgroundColor: '#000', paddingTop: 20 },
   header: {
     height: 72,
@@ -981,7 +1140,48 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  headerSpacer: { width: 54 },
+  portraitUndoSlot: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  portraitUndoButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+  },
+  portraitUndoIcon: { transform: [{ scale: 0.8 }] },
+  landscapeUndoSlot: { width: 54, height: 54 },
+  undoButton: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: '#243442',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+  },
+  undoIcon: { width: 30, height: 30 },
+  undoCurve: {
+    position: 'absolute',
+    top: 10,
+    left: 6,
+    width: 20,
+    height: 14,
+    borderColor: '#fff',
+    borderWidth: 2.5,
+    borderLeftWidth: 0,
+    borderTopRightRadius: 7,
+    borderBottomRightRadius: 7,
+  },
+  undoArrowhead: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    width: 10,
+    height: 10,
+    borderLeftWidth: 2.5,
+    borderBottomWidth: 2.5,
+    borderColor: '#fff',
+    transform: [{ rotate: '45deg' }],
+  },
   headerAction: {
     width: 48,
     height: 48,
@@ -1003,8 +1203,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   closeText: { color: '#fff', fontSize: 50, fontWeight: '200', lineHeight: 50 },
-  metaText: { color: '#fff', fontSize: 14, fontWeight: '700' },
-  metaSubtext: { color: '#d8d8d8', fontSize: 11, marginTop: 2 },
   preview: { flex: 1, overflow: 'hidden', minHeight: 360 },
   barcodeBadge: {
     position: 'absolute',
@@ -1181,10 +1379,9 @@ const styles = StyleSheet.create({
     width: 62,
     height: 62,
     borderRadius: 18,
-    backgroundColor: '#168fbe',
+    backgroundColor: '#087ca8',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 1,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,.35)',
     elevation: 4,
@@ -1193,23 +1390,22 @@ const styles = StyleSheet.create({
     shadowRadius: 6,
     shadowOffset: { width: 0, height: 3 },
   },
-  cameraUploadIconCircle: {
-    width: 29,
-    height: 29,
-    borderRadius: 15,
-    borderWidth: 1.5,
-    borderColor: '#fff',
-    backgroundColor: 'rgba(255,255,255,.12)',
-    alignItems: 'center',
-    justifyContent: 'center',
+  uploadPressed: { backgroundColor: '#065d80', transform: [{ scale: 0.96 }] },
+  uploadIcon: { width: 24, height: 24 },
+  uploadArrowhead: {
+    position: 'absolute', top: 4, left: 8, width: 8, height: 8,
+    borderColor: '#fff', borderTopWidth: 2, borderLeftWidth: 2,
+    transform: [{ rotate: '45deg' }],
   },
-  cameraUploadIcon: {
-    color: '#fff',
-    fontSize: 20,
-    fontWeight: '600',
-    lineHeight: 21,
+  uploadArrowStem: {
+    position: 'absolute', top: 4, left: 11, width: 2, height: 12,
+    backgroundColor: '#fff', borderRadius: 1,
   },
-  cameraUploadLabel: { color: '#fff', fontSize: 10, fontWeight: '800' },
+  uploadTray: {
+    position: 'absolute', left: 2, right: 2, bottom: 2, height: 8,
+    borderWidth: 2, borderTopWidth: 0, borderColor: '#fff',
+    borderBottomLeftRadius: 3, borderBottomRightRadius: 3,
+  },
   orientationScrim: {
     ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(4,15,24,.78)',
@@ -1218,6 +1414,19 @@ const styles = StyleSheet.create({
     padding: 20,
     zIndex: 20,
   },
+  duplicatePhotoScrim: { zIndex: 40, elevation: 40 },
+  duplicateMatch: {
+    marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#fff3df',
+    color: '#874900',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  duplicateRetake: { marginTop: 14, width: '100%' },
   orientationDialog: {
     backgroundColor: '#fff',
     borderRadius: 20,
@@ -1310,13 +1519,6 @@ const styles = StyleSheet.create({
     fontWeight: '300',
     lineHeight: 36,
   },
-  landscapeMeta: {
-    maxWidth: 260,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 14,
-    backgroundColor: 'rgba(0,0,0,.58)',
-  },
   landscapeInstruction: {
     position: 'absolute',
     alignSelf: 'center',
@@ -1384,15 +1586,5 @@ const styles = StyleSheet.create({
   },
   landscapeGalleryButton: { width: 50, height: 50, borderRadius: 10 },
   landscapeUploadButton: { width: 54, height: 54, borderRadius: 15 },
-  landscapeUploadIconCircle: {
-    width: 25,
-    height: 25,
-    borderRadius: 13,
-    borderWidth: 1.5,
-    borderColor: '#fff',
-    backgroundColor: 'rgba(255,255,255,.12)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   landscapeSideControl: { width: 50, height: 50 },
 });

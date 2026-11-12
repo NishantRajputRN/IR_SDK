@@ -51,6 +51,7 @@ import {
   type SkuIdentificationOptions,
 } from '../services/skuIdentification';
 import { downloadCompetitorGtinList } from '../services/competitorGtin';
+import { setDuplicateVerifier } from '../camera/duplicateDetection';
 
 export type IRSessionOptions = SessionUploadOptions;
 
@@ -111,7 +112,6 @@ function finishSession(imageUrls: SessionImageUrls) {
     competitorMode: Boolean(session.options.competitor_mode),
     uploadStatus: imageUrls.uploadStatus,
   });
-  Orientation.unlockAllOrientations();
   lastCompletedBatchId = String(
     imageUrls.batch_id || imageUrls.batchId || ''
   ).trim();
@@ -122,6 +122,7 @@ function finishSession(imageUrls: SessionImageUrls) {
 
 /** Imperative entry point for opening the image capture flow. */
 export const IRLogin = {
+  setDuplicateVerifier,
   async initializeSDK(config: SDKAuthConfig) {
     authenticationStatus = 'authenticating';
     authenticationError = '';
@@ -309,6 +310,16 @@ export function IRSessionHost() {
       ? { id: pendingSession.id, options: pendingSession.options, captureProgress: pendingSession.captureProgress }
       : undefined
   );
+  const hadOpenSession = useRef(false);
+
+  useEffect(() => {
+    if (session) {
+      hadOpenSession.current = true;
+    } else if (hadOpenSession.current) {
+      hadOpenSession.current = false;
+      Orientation.unlockAllOrientations();
+    }
+  }, [session]);
 
   useEffect(() => {
     const retryUploads = () => {
@@ -463,9 +474,16 @@ export function IRSessionHost() {
       navigationBarTranslucent
       hardwareAccelerated
       supportedOrientations={['portrait', 'landscape']}
-      onRequestClose={requestCloseSession}
+      onRequestClose={showCloseConfirmation
+        ? () => setShowCloseConfirmation(false)
+        : requestCloseSession}
     >
       <View style={styles.fullScreenModal}>
+        <View
+          style={styles.sessionContent}
+          pointerEvents={showCloseConfirmation ? 'none' : 'auto'}
+          importantForAccessibility={showCloseConfirmation ? 'no-hide-descendants' : 'auto'}
+        >
         {session?.options.competitor_mode && !competitorGtin ? (
           <BarcodeScannerScreen
             onScanned={(gtin, existing, barcodeImageUri) => {
@@ -530,6 +548,7 @@ export function IRSessionHost() {
             onClose={requestCloseSession}
           />
         ) : null}
+        </View>
         {showCloseConfirmation && (
           <View style={styles.confirmationOverlay}>
             <Pressable
@@ -537,7 +556,7 @@ export function IRSessionHost() {
               onPress={() => setShowCloseConfirmation(false)}
               style={StyleSheet.absoluteFill}
             />
-            <View accessibilityRole="alert" style={styles.confirmationCard}>
+            <View accessibilityViewIsModal style={styles.confirmationCard}>
               <View style={styles.warningIconCircle}>
                 <Text style={styles.warningIcon}>!</Text>
               </View>
@@ -588,6 +607,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#000',
   },
+  sessionContent: { flex: 1 },
   confirmationOverlay: {
     position: 'absolute',
     top: 0,
@@ -595,12 +615,14 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     zIndex: 100,
+    elevation: 100,
     alignItems: 'center',
     justifyContent: 'center',
     padding: 16,
     backgroundColor: 'rgba(0,0,0,0.68)',
   },
   confirmationCard: {
+    zIndex: 1,
     width: '88%',
     maxWidth: 350,
     alignItems: 'center',

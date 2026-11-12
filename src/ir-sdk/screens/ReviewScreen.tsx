@@ -1,88 +1,212 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Modal,
   ActivityIndicator,
   Image,
+  PanResponder,
+  PermissionsAndroid,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAudit } from '../context/AuditContext';
+import { ActionButton } from '../components/ui';
+import { imageProcessing } from '../native/ImageProcessing';
+import IrSdk from '../../NativeIrSdk';
 
 export function ReviewScreen() {
-  const { capturedImages, goToStep, onFinish, onClose } = useAudit();
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const landscape = width > height;
+  const { capturedImages, goToStep, metadata, onClose, undoLastCapture } = useAudit();
   const [selectedIndex, setSelectedIndex] = useState(
     Math.max(0, capturedImages.length - 1)
   );
   const [message, setMessage] = useState<string>();
-  const [finishing, setFinishing] = useState(false);
+  const [stitching, setStitching] = useState(false);
+  useEffect(() => {
+    if (!message || stitching) return;
+    const timeout = setTimeout(() => setMessage(undefined), 5000);
+    return () => clearTimeout(timeout);
+  }, [message, stitching]);
+  const [panoramaUri, setPanoramaUri] = useState<string>();
+  const [showPanorama, setShowPanorama] = useState(false);
+  const [showUndoDialog, setShowUndoDialog] = useState(false);
+  const [savingPanorama, setSavingPanorama] = useState(false);
+  const saveInProgress = useRef(false);
+  const canPreviewPanorama = Platform.OS === 'android' &&
+    metadata.shelfType === 'shelf' && capturedImages.length > 1;
+  const displayedUri = showPanorama ? panoramaUri : capturedImages[selectedIndex]?.imageUri;
+  const photoCount = capturedImages.length;
+  const photoSwipe = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponder: (_, { dx, dy }) =>
+      !showPanorama && photoCount > 1 && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy),
+    onPanResponderRelease: (_, { dx, dy }) => {
+      if (Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy)) return;
+      const direction = dx < 0 ? 1 : -1;
+      setSelectedIndex((index) => Math.max(0, Math.min(photoCount - 1, index + direction)));
+    },
+  }), [photoCount, showPanorama]);
+
+  const downloadPanorama = async () => {
+    if (!panoramaUri || saveInProgress.current) return;
+    saveInProgress.current = true;
+    setSavingPanorama(true);
+    setMessage(undefined);
+    try {
+      if (typeof IrSdk.savePanorama !== 'function') {
+        throw new Error('Install the updated app to download panoramas.');
+      }
+      if (Platform.OS === 'android' && Number(Platform.Version) < 29) {
+        const permission = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE
+        );
+        if (permission !== PermissionsAndroid.RESULTS.GRANTED) {
+          throw new Error('Allow storage access to download the panorama.');
+        }
+      }
+      const folder = await IrSdk.savePanorama(panoramaUri);
+      setMessage(`Panorama saved to ${folder}.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Unable to download the panorama.');
+    } finally {
+      saveInProgress.current = false;
+      setSavingPanorama(false);
+    }
+  };
+
+  const previewPanorama = async () => {
+    if (panoramaUri) {
+      setShowPanorama(true);
+      return;
+    }
+    setStitching(true);
+    setMessage('Stitching shelf photos…');
+    try {
+      const result = await imageProcessing.stitchImages(
+        capturedImages.map(({ imageUri }) => imageUri),
+        // Allow some framing drift from the 30% camera guide.
+        10
+      );
+      setPanoramaUri(result.combinedImagePath);
+      setShowPanorama(true);
+      setMessage(undefined);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Unable to stitch these photos.');
+    } finally {
+      setStitching(false);
+    }
+  };
 
   const closeReview = () => {
     if (capturedImages.length > 0) goToStep('camera');
     else if (onClose) onClose();
   };
 
-  const finish = async () => {
-    if (!onFinish) {
-      goToStep('camera');
-      return;
-    }
-    try {
-      setFinishing(true);
-      setMessage('Uploading images…');
-      await onFinish();
-    } catch (uploadError) {
-      setMessage(
-        uploadError instanceof Error
-          ? uploadError.message
-          : 'Unable to upload images. Please retry.'
-      );
-      setFinishing(false);
-    }
+  const confirmUndo = () => {
+    if (!undoLastCapture || stitching || savingPanorama) return;
+    setShowUndoDialog(true);
+  };
+
+  const deleteLastPhoto = () => {
+    setShowUndoDialog(false);
+    if (!undoLastCapture) return;
+    undoLastCapture();
+    setPanoramaUri(undefined);
+    setShowPanorama(false);
+    setMessage(undefined);
+    if (capturedImages.length === 1) goToStep('camera');
+    else setSelectedIndex((index) => Math.min(index, capturedImages.length - 2));
   };
 
   return (
-    <View style={styles.page}>
-      <View style={styles.topBar}>
-        <Pressable accessibilityLabel="Close review" onPress={closeReview}>
-          <Text style={styles.close}>×</Text>
-        </Pressable>
-        <Text style={styles.counter}>
-          {capturedImages.length > 0
-            ? `Image ${selectedIndex + 1} of ${capturedImages.length}`
-            : 'Captured images'}
-        </Text>
-        <View style={styles.topSpacer} />
-      </View>
+    <View style={[styles.page, { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
+      {showPanorama && (
+        <View style={styles.topBar}>
+          <Text style={styles.counter}>
+            Shelf panorama
+          </Text>
+        </View>
+      )}
 
-      <View style={styles.viewer}>
+      <View style={[styles.content, landscape && styles.landscapeContent]}>
+      <View style={[styles.viewer, landscape && styles.landscapeViewer]}>
+        <View style={styles.image} {...photoSwipe.panHandlers}>
         <Image
-          source={
-            capturedImages[selectedIndex]?.imageUri
-              ? { uri: capturedImages[selectedIndex].imageUri }
-              : undefined
-          }
+          source={displayedUri ? { uri: displayedUri } : undefined}
           style={styles.image}
           resizeMode="contain"
         />
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close gallery"
+          onPress={closeReview}
+          style={styles.closeButton}
+        >
+          <Text style={styles.close}>×</Text>
+        </Pressable>
+        {canPreviewPanorama && !showPanorama && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Preview panorama"
+            accessibilityState={{ busy: stitching }}
+            disabled={stitching || savingPanorama}
+            onPress={previewPanorama}
+            style={[styles.closeButton, styles.panoramaShortcut, undoLastCapture && styles.panoramaBesideUndo]}
+          >
+            {stitching ? <ActivityIndicator color="#fff" /> : (
+                <View style={styles.panoramaIcon}>
+                  <View style={styles.panoramaPeak} />
+                  <View style={styles.panoramaSun} />
+                </View>
+            )}
+          </Pressable>
+        )}
+        {undoLastCapture && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Delete last captured photo"
+            disabled={stitching || savingPanorama}
+            onPress={confirmUndo}
+            style={[styles.closeButton, styles.undoButton, (stitching || savingPanorama) && styles.disabledButton]}
+          >
+            <View pointerEvents="none" style={styles.undoIcon}>
+              <View style={styles.undoCurve} />
+              <View style={styles.undoArrowhead} />
+            </View>
+          </Pressable>
+        )}
       </View>
 
-      <View style={styles.bottomPanel}>
-        {message && <Text style={styles.message}>{message}</Text>}
+      <View style={[
+        styles.bottomPanel,
+        landscape && styles.sidePanel,
+        landscape && !showPanorama && styles.compactSidePanel,
+      ]}>
         <ScrollView
-          horizontal
+          horizontal={!landscape}
           style={styles.thumbnailScroller}
-          contentContainerStyle={styles.thumbnailRow}
+          contentContainerStyle={landscape ? styles.thumbnailColumn : styles.thumbnailRow}
           showsHorizontalScrollIndicator={false}
         >
           {capturedImages.map((image, index) => (
             <Pressable
               key={`${image.imageUri}-${index}`}
               accessibilityLabel={`View captured image ${index + 1}`}
-              onPress={() => setSelectedIndex(index)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: !showPanorama && index === selectedIndex }}
+              onPress={() => {
+                setSelectedIndex(index);
+                setShowPanorama(false);
+              }}
               style={
-                index === selectedIndex
+                !showPanorama && index === selectedIndex
                   ? styles.selectedThumbnail
                   : styles.thumbnailFrame
               }
@@ -91,46 +215,164 @@ export function ReviewScreen() {
                 source={{ uri: image.imageUri }}
                 style={styles.thumbnail}
               />
+              <Text style={styles.thumbnailNumber}>{index + 1}</Text>
             </Pressable>
           ))}
         </ScrollView>
 
-        <View style={styles.actions}>
-          <Pressable
-            accessibilityLabel="Upload session images"
-            disabled={finishing}
-            onPress={finish}
-            style={[styles.uploadButton, finishing && styles.disabled]}
-          >
-            {finishing ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <View style={styles.uploadIconCircle}>
-                <Text style={styles.uploadIcon}>↑</Text>
-              </View>
-            )}
-            <Text style={styles.uploadLabel}>
-              {finishing ? 'Uploading' : 'Upload'}
-            </Text>
-          </Pressable>
+        <View style={landscape ? styles.sideActions : styles.actions}>
+          {canPreviewPanorama && showPanorama && (
+            <ActionButton
+              label={savingPanorama ? 'Saving…' : 'Download'}
+              variant="secondary"
+              disabled={stitching || savingPanorama}
+              onPress={downloadPanorama}
+            />
+          )}
         </View>
       </View>
+      </View>
+      {message && (
+        <View pointerEvents="none" style={[styles.snackbar, { bottom: insets.bottom + (landscape ? 16 : 86) }]}>
+          <Text accessibilityLiveRegion="polite" style={styles.snackbarText}>{message}</Text>
+        </View>
+      )}
+      <Modal
+        transparent
+        animationType="fade"
+        supportedOrientations={['portrait', 'landscape']}
+        visible={showUndoDialog}
+        onRequestClose={() => setShowUndoDialog(false)}
+      >
+        <View style={styles.dialogBackdrop}>
+          <View accessibilityViewIsModal style={styles.dialogCard}>
+            <Text accessibilityRole="header" style={styles.dialogTitle}>Delete last photo?</Text>
+            <Text style={styles.dialogBody}>
+              This removes the most recently captured photo from this session.
+            </Text>
+            <View style={styles.dialogActions}>
+              <Pressable
+                accessibilityRole="button"
+                style={styles.cancelButton}
+                onPress={() => setShowUndoDialog(false)}
+              >
+                <Text style={styles.dialogButtonText}>Cancel</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" style={styles.deleteButton} onPress={deleteLastPhoto}>
+                <Text style={styles.dialogButtonText}>Delete photo</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: '#080808', paddingTop: 20 },
+  dialogBackdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+  },
+  dialogCard: {
+    width: '100%',
+    maxWidth: 360,
+    padding: 20,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#354957',
+    backgroundColor: '#182531',
+  },
+  dialogTitle: { color: '#fff', fontSize: 20, fontWeight: '700' },
+  dialogBody: { color: '#c5d3de', fontSize: 14, lineHeight: 20, marginTop: 8 },
+  dialogActions: { flexDirection: 'row', gap: 10, marginTop: 20 },
+  cancelButton: { flex: 1, minHeight: 44, padding: 8, borderRadius: 10, backgroundColor: '#2b3d4c', justifyContent: 'center' },
+  deleteButton: { flex: 1, minHeight: 44, padding: 8, borderRadius: 10, backgroundColor: '#b83242', justifyContent: 'center' },
+  dialogButtonText: { color: '#fff', fontWeight: '700', textAlign: 'center' },
+  panoramaShortcut: { left: undefined, right: 8 },
+  panoramaBesideUndo: { right: 60 },
+  panoramaIcon: {
+    width: 24,
+    height: 14,
+    borderWidth: 1.5,
+    borderColor: '#fff',
+    borderRadius: 3,
+    overflow: 'hidden',
+  },
+  panoramaPeak: {
+    position: 'absolute',
+    left: 3,
+    top: 6,
+    width: 12,
+    height: 12,
+    borderTopWidth: 1.5,
+    borderLeftWidth: 1.5,
+    borderColor: '#fff',
+    transform: [{ rotate: '45deg' }],
+  },
+  panoramaSun: {
+    position: 'absolute',
+    top: 2,
+    right: 3,
+    width: 3,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: '#fff',
+  },
+  page: { flex: 1, backgroundColor: '#101820' },
   topBar: {
-    height: 68,
+    minHeight: 52,
     paddingHorizontal: 18,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'center',
   },
-  close: { color: '#fff', fontSize: 48, fontWeight: '200', lineHeight: 50 },
+  closeButton: {
+    position: 'absolute', top: 8, left: 8,
+    width: 44, height: 44, borderRadius: 22, backgroundColor: '#243442',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  close: { color: '#fff', fontSize: 30, lineHeight: 34, includeFontPadding: false },
+  undoButton: { left: undefined, right: 8 },
+  undoIcon: { width: 24, height: 24 },
+  undoCurve: {
+    position: 'absolute',
+    top: 8,
+    left: 5,
+    width: 16,
+    height: 11,
+    borderColor: '#fff',
+    borderWidth: 2,
+    borderLeftWidth: 0,
+    borderTopRightRadius: 6,
+    borderBottomRightRadius: 6,
+  },
+  undoArrowhead: {
+    position: 'absolute',
+    top: 5,
+    left: 5,
+    width: 8,
+    height: 8,
+    borderLeftWidth: 2,
+    borderBottomWidth: 2,
+    borderColor: '#fff',
+    transform: [{ rotate: '45deg' }],
+  },
+  disabledButton: { opacity: 0.5 },
   counter: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  topSpacer: { width: 42 },
+  content: { flex: 1 },
+  landscapeContent: { flexDirection: 'row', paddingHorizontal: 8, paddingBottom: 8, gap: 4 },
+  landscapeViewer: { marginHorizontal: 0 },
+  sidePanel: {
+    width: 156, marginTop: 0, borderRadius: 12, flexDirection: 'column',
+    alignItems: 'stretch',
+  },
+  compactSidePanel: { width: 74, paddingHorizontal: 8 },
+  thumbnailColumn: { alignItems: 'center', gap: 8 },
+  sideActions: { paddingTop: 4 },
   viewer: {
     flex: 1,
     backgroundColor: '#000',
@@ -140,25 +382,28 @@ const styles = StyleSheet.create({
   },
   image: { width: '100%', height: '100%' },
   bottomPanel: {
-    height: 96,
+    minHeight: 76,
     marginTop: 6,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    backgroundColor: '#f7f7f7',
+    backgroundColor: '#182531',
     flexDirection: 'row',
     alignItems: 'center',
     borderTopLeftRadius: 16,
     borderTopRightRadius: 16,
   },
-  message: {
+  snackbar: {
     position: 'absolute',
-    left: 16,
-    right: 16,
-    top: -38,
-    color: '#fff',
-    backgroundColor: 'rgba(0,0,0,.72)',
+    alignSelf: 'center',
+    maxWidth: '80%',
+    zIndex: 10,
+    backgroundColor: '#243442',
     borderRadius: 10,
-    padding: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  snackbarText: {
+    color: '#fff',
     textAlign: 'center',
   },
   thumbnailRow: { alignItems: 'center', gap: 8, paddingRight: 10 },
@@ -177,10 +422,14 @@ const styles = StyleSheet.create({
     padding: 3,
   },
   thumbnail: {
-    width: 44,
-    height: 58,
+    width: 48,
+    height: 48,
     borderRadius: 4,
     backgroundColor: '#ddd',
+  },
+  thumbnailNumber: {
+    position: 'absolute', right: 4, bottom: 4, color: '#fff', backgroundColor: '#101820',
+    paddingHorizontal: 4, borderRadius: 4, fontSize: 10, fontWeight: '700',
   },
   actions: {
     marginLeft: 'auto',
@@ -188,38 +437,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
-  uploadButton: {
-    minWidth: 92,
-    height: 46,
-    borderRadius: 23,
-    paddingHorizontal: 8,
-    backgroundColor: '#168fbe',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    shadowColor: '#0878a9',
-    shadowOpacity: 0.28,
-    shadowRadius: 7,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 5,
-  },
-  uploadIconCircle: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    borderColor: 'rgba(255,255,255,.72)',
-    backgroundColor: 'rgba(255,255,255,.14)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  uploadIcon: {
-    color: '#fff',
-    fontSize: 20,
-    fontWeight: '500',
-    lineHeight: 22,
-  },
-  uploadLabel: { color: '#fff', fontSize: 13, fontWeight: '700' },
-  disabled: { opacity: 0.45 },
 });

@@ -1,7 +1,10 @@
 import { Pressable, StyleSheet, Text } from 'react-native';
+import type { ReactNode } from 'react';
 
 type ActionButtonProps = {
   label: string;
+  icon?: ReactNode;
+  hideLabel?: boolean;
   onPress?: () => void;
   variant?: 'primary' | 'secondary';
   disabled?: boolean;
@@ -9,12 +12,16 @@ type ActionButtonProps = {
 
 export function ActionButton({
   label,
+  icon,
+  hideLabel,
   onPress,
   variant = 'primary',
   disabled,
 }: ActionButtonProps) {
   return (
     <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
       onPress={onPress}
       disabled={disabled}
       style={[
@@ -22,14 +29,15 @@ export function ActionButton({
         variant === 'secondary' ? styles.secondary : styles.primary,
       ]}
     >
-      <Text
+      {icon}
+      {!hideLabel && <Text
         style={[
           styles.actionText,
           variant === 'secondary' ? styles.secondaryText : styles.primaryText,
         ]}
       >
         {label}
-      </Text>
+      </Text>}
     </Pressable>
   );
 }

@@ -10,6 +10,7 @@ export interface Spec extends TurboModule {
   ): Promise<number>;
   persistFile(uri: string): Promise<string>;
   deleteFile(uri: string): Promise<boolean>;
+  savePanorama(uri: string): Promise<string>;
   cropImage(
     uri: string,
     x: number,

@@ -246,6 +246,13 @@ static NSDictionary *IRFindHorizontalOverlap(
   }
 }
 
+- (void)savePanorama:(NSString *)uri
+             resolve:(RCTPromiseResolveBlock)resolve
+              reject:(RCTPromiseRejectBlock)reject
+{
+  reject(@"E_SAVE_PANORAMA", @"Panorama download is available on Android.", nil);
+}
+
 - (void)deleteFile:(NSString *)uri
            resolve:(RCTPromiseResolveBlock)resolve
             reject:(RCTPromiseRejectBlock)reject

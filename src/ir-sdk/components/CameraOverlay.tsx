@@ -6,14 +6,15 @@ import type { CaptureOrientation } from '../types/audit';
 type CaptureDirection = 'left' | 'right' | 'down';
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-function DirectionArrowIcon({ direction }: { direction: CaptureDirection }) {
+function DirectionArrowIcon({ direction, selected }: { direction: CaptureDirection; selected: boolean }) {
+  const color = selected ? '#ffe09a' : '#fff';
   const rotation =
     direction === 'left' ? '180deg' : direction === 'down' ? '90deg' : '0deg';
 
   return (
     <View style={[styles.arrowIcon, { transform: [{ rotate: rotation }] }]}>
-      <View style={styles.arrowShaft} />
-      <View style={styles.arrowHead} />
+      <View style={[styles.arrowShaft, { backgroundColor: color }]} />
+      <View style={[styles.arrowHead, { borderLeftColor: color }]} />
     </View>
   );
 }
@@ -90,8 +91,8 @@ export function CameraOverlay({
   });
   const selectedArrowTransform =
     selectedDirection === 'left' || selectedDirection === 'right'
-      ? [{ translateX: horizontalArrowTravel }]
-      : [{ translateY: verticalArrowTravel }];
+      ? [{ translateX: horizontalArrowTravel }, { scale: 0.82 }]
+      : [{ translateY: verticalArrowTravel }, { scale: 0.82 }];
 
   return (
     <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, styles.overlay]}>
@@ -105,7 +106,10 @@ export function CameraOverlay({
         <View style={[styles.h, styles.secondHorizontal]} />
       </View>
       {showDirections && (
-        <View pointerEvents="box-none" style={styles.guidance}>
+        <View
+          pointerEvents="box-none"
+          style={[styles.guidance, gridBounds ? [styles.previewGuidance, gridBounds] : StyleSheet.absoluteFill]}
+        >
           {(!flowLocked || selectedDirection === 'left') && <AnimatedPressable
             accessibilityLabel="Show previous image on the right"
             accessibilityState={{ disabled: flowLocked }}
@@ -114,11 +118,12 @@ export function CameraOverlay({
             style={[
               styles.directionArrow,
               styles.leftArrow,
+              gridBounds && styles.previewLeftArrow,
               selectedDirection === 'left' && styles.selectedArrow,
               selectedDirection === 'left' && { transform: selectedArrowTransform },
             ]}
           >
-            <DirectionArrowIcon direction="left" />
+            <DirectionArrowIcon direction="left" selected={selectedDirection === 'left'} />
           </AnimatedPressable>}
           {(!flowLocked || selectedDirection === 'right') && <AnimatedPressable
             accessibilityLabel="Show previous image on the left"
@@ -128,11 +133,12 @@ export function CameraOverlay({
             style={[
               styles.directionArrow,
               styles.rightArrow,
+              gridBounds && styles.previewRightArrow,
               selectedDirection === 'right' && styles.selectedArrow,
               selectedDirection === 'right' && { transform: selectedArrowTransform },
             ]}
           >
-            <DirectionArrowIcon direction="right" />
+            <DirectionArrowIcon direction="right" selected={selectedDirection === 'right'} />
           </AnimatedPressable>}
           {(!flowLocked || selectedDirection === 'down') && <AnimatedPressable
             accessibilityLabel="Show previous image at the top"
@@ -146,7 +152,7 @@ export function CameraOverlay({
               selectedDirection === 'down' && { transform: selectedArrowTransform },
             ]}
           >
-            <DirectionArrowIcon direction="down" />
+            <DirectionArrowIcon direction="down" selected={selectedDirection === 'down'} />
           </AnimatedPressable>}
         </View>
       )}
@@ -156,7 +162,7 @@ export function CameraOverlay({
           style={[
             styles.dot,
             horizontalAligned ? styles.green : styles.red,
-            { transform: [{ translateX: horizontalOffset }] },
+            { transform: [{ translateX: horizontalAligned ? 0 : horizontalOffset }] },
           ]}
         />
       </View>
@@ -166,7 +172,7 @@ export function CameraOverlay({
           style={[
             styles.dot,
             verticalAligned ? styles.green : styles.red,
-            { transform: [{ translateY: verticalOffset }] },
+            { transform: [{ translateY: verticalAligned ? 0 : verticalOffset }] },
           ]}
         />
       </View>
@@ -199,7 +205,6 @@ const styles = StyleSheet.create({
   firstHorizontal: { top: '33.33%' },
   secondHorizontal: { top: '66.66%' },
   guidance: {
-    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 13,
@@ -215,10 +220,12 @@ const styles = StyleSheet.create({
   },
   selectedArrow: {
     opacity: 1,
-    transform: [{ scale: 1.12 }],
   },
   leftArrow: { left: '20%', top: '45%' },
   rightArrow: { right: '20%', top: '45%' },
+  previewGuidance: { position: 'absolute', overflow: 'hidden' },
+  previewLeftArrow: { left: 12, top: '50%', marginTop: -31 },
+  previewRightArrow: { right: 12, top: '50%', marginTop: -31 },
   verticalArrow: {
     left: '50%',
     top: '57%',
@@ -266,6 +273,8 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 5,
     right: 5,
+    top: '50%',
+    marginTop: -1,
     height: 2,
     backgroundColor: '#fff',
   },
@@ -285,10 +294,21 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 5,
     bottom: 5,
+    left: '50%',
+    marginLeft: -1,
     width: 2,
     backgroundColor: '#fff',
   },
-  dot: { height: 10, width: 10, borderRadius: 5, alignSelf: 'center' },
+  dot: {
+    position: 'absolute',
+    top: '50%',
+    left: '50%',
+    marginTop: -5,
+    marginLeft: -5,
+    height: 10,
+    width: 10,
+    borderRadius: 5,
+  },
   red: { backgroundColor: '#f20b15' },
   green: { backgroundColor: '#00e84a' },
 });

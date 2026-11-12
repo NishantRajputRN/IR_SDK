@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -37,6 +38,7 @@ export type AuditResult = {
     width: number;
     height: number;
     zoomLevel: number;
+    duplicateFingerprint?: string;
     landscapePitchBaseline?: number;
     direction?: CaptureDirection;
     position?: CapturePosition;
@@ -91,6 +93,7 @@ type AuditState = {
 
 type AuditContextValue = AuditState & {
   capturedImages: AuditResult[];
+  undoLastCapture?: () => void;
   resumedImageCount: number;
   captureDirection?: CaptureDirection;
   captureFlowLocked: boolean;
@@ -159,6 +162,7 @@ export function AuditProvider({
   const [capturedImages, setCapturedImages] = useState<AuditResult[]>(
     () => initialCaptureProgress?.images ?? initialCapturedImages ?? []
   );
+  const captureUndoHistory = useRef<Array<() => void>>([]);
   const [captureDirection, setCaptureDirection] = useState(initialCaptureProgress?.captureDirection);
   const [sideDirection, setSideDirection] =
     useState(initialCaptureProgress?.sideDirection);
@@ -285,6 +289,7 @@ export function AuditProvider({
     (overrides?: Partial<AuditResult>) => {
       const imageUri = overrides?.imageUri ?? state.imageUri;
       if (!imageUri) return;
+      if (capturedImages.some((image) => image.imageUri === imageUri)) return;
       const previousPosition =
         capturedImages[capturedImages.length - 1]?.captureMetadata?.position ??
         ([0, 0, 0] as CapturePosition);
@@ -325,6 +330,21 @@ export function AuditProvider({
         capturePattern === 'down-grid'
           ? [...currentStackImageUris, result.imageUri]
           : currentStackImageUris;
+      captureUndoHistory.current.push(() => {
+        setCapturedImages(capturedImages);
+        setCaptureDirection(captureDirection);
+        setSideDirection(sideDirection);
+        setCapturePattern(capturePattern);
+        setInitialDownImageCount(initialDownImageCount);
+        setColumnDownImageCount(columnDownImageCount);
+        setDownImagesPerColumn(downImagesPerColumn);
+        setCurrentStackImageUris(currentStackImageUris);
+        setPreviousStackImageUris(previousStackImageUris);
+        setState((current) => ({
+          ...current,
+          metadata: { ...current.metadata, imageCounter: state.metadata.imageCounter },
+        }));
+      });
       setCapturedImages((current) =>
         current.some((image) => image.imageUri === result.imageUri)
           ? current
@@ -389,10 +409,15 @@ export function AuditProvider({
     setState((current) => ({ ...current, step }));
   }, []);
 
+  const undoLastCapture = useCallback(() => {
+    captureUndoHistory.current.pop()?.();
+  }, []);
+
   const value = useMemo<AuditContextValue>(
     () => ({
       ...state,
       capturedImages,
+      undoLastCapture: captureUndoHistory.current.length > 0 ? undoLastCapture : undefined,
       resumedImageCount: initialCaptureProgress?.images.length ?? 0,
       recaptureReferenceUri,
       captureDirection,
@@ -452,6 +477,7 @@ export function AuditProvider({
       state,
       capturedImages,
       initialCaptureProgress,
+      undoLastCapture,
       initialDownImageCount,
       columnDownImageCount,
       downImagesPerColumn,
