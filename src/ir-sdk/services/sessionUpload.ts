@@ -1,6 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { AuditResult, CaptureProgress } from '../context/AuditContext';
 import type { CaptureOrientation } from '../types/audit';
+import { Platform } from 'react-native';
+import { imageProcessing, SHELF_PANORAMA_MIN_OVERLAP_PERCENT } from '../native/ImageProcessing';
+import IrSdk from '../../NativeIrSdk';
 import { durableFiles } from '../native/DurableFiles';
 import { getSDKAccessToken, getSDKAuthSession } from './auth';
 
@@ -13,6 +16,7 @@ const COMPETITOR_QUEUE_KEY = '@ir-sdk/competitor-upload-queue-v1';
 const COMPETITOR_HISTORY_KEY = '@ir-sdk/competitor-upload-history-v1';
 const COMPETITOR_IMAGES_URL =
   'https://shelfassure.parinaam.in/annotationapi/v1/addSkuImagesOrGtin';
+const PANORAMA_IMAGE_URL = 'https://shelfassure.parinaam.in/api/store-data/panorama-image';
 const PRESIGNED_URL_MAX_AGE_MS = 23 * 60 * 60 * 1000;
 const IMAGE_IO_CONCURRENCY = 2;
 
@@ -252,6 +256,8 @@ type StoredSessionUpload = PendingSessionUpload & {
   images: AuditResult[];
   options: SessionUploadOptions;
   batch?: UploadBatch;
+  panoramaSourceUris?: string[];
+  panoramaObjectKey?: string;
 };
 
 let processingQueue: Promise<void> | undefined;
@@ -675,6 +681,7 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   const authSession = await getSDKAuthSession();
   if (!authSession) throw new Error('IR SDK is not initialized.');
   const accessToken = await getSDKAccessToken();
+  const imageCount = job.images.length + (job.panoramaSourceUris ? 1 : 0);
   const response = await fetch(
     `${authSession.apiBaseUrl}/uploads/StartUpload`,
     {
@@ -684,7 +691,7 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
         'Authorization': `Bearer ${accessToken}`,
       },
       body: JSON.stringify({
-        image_count: job.images.length,
+        image_count: imageCount,
         ...(job.options.batch_id ? { batch_id: job.options.batch_id } : {}),
       }),
     }
@@ -697,7 +704,7 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
     result.status !== 'ok' ||
     !result.batch_id ||
     (job.options.batch_id && result.batch_id !== job.options.batch_id) ||
-    result.uploads.length !== job.images.length
+    result.uploads.length !== imageCount
   ) {
     throw new Error('StartUpload returned an invalid upload batch.');
   }
@@ -716,6 +723,35 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   return batch;
 }
 
+async function registerPanorama(sessionId: string, objectKey: string) {
+  const body = { session_id: sessionId, panorama_image_url: objectKey };
+  console.info('[IR SDK][Panorama] POST', PANORAMA_IMAGE_URL, body);
+  const response = await fetch(PANORAMA_IMAGE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(`Registering panorama failed with HTTP ${response.status}.`);
+  }
+}
+
+async function uploadPanorama(uris: string[], target: UploadTarget) {
+  const { combinedImagePath } = await imageProcessing.stitchImages(uris, SHELF_PANORAMA_MIN_OVERLAP_PERCENT);
+  try {
+    const image = await fetch(combinedImagePath);
+    if (!image.ok) throw new Error('Unable to read the panorama image.');
+    const response = await fetch(target.upload_url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/jpeg' },
+      body: await image.blob(),
+    });
+    if (!response.ok) throw new Error(`Uploading panorama failed with HTTP ${response.status}.`);
+  } finally {
+    if (uris.length > 1) await IrSdk.deleteFile(combinedImagePath).catch(() => {});
+  }
+}
+
 async function processJob(job: StoredSessionUpload): Promise<string[]> {
   activeJobIds.add(job.id);
   try {
@@ -723,13 +759,83 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
     job.lastError = undefined;
     await updateJob(job);
 
-    let batch = job.batch;
-    if (!batch || Date.now() - batch.createdAt >= PRESIGNED_URL_MAX_AGE_MS) {
-      batch = await createBatch(job);
-    }
+    if (!job.panoramaObjectKey) {
+      let batch = job.batch;
+      if (!batch || Date.now() - batch.createdAt >= PRESIGNED_URL_MAX_AGE_MS) {
+        batch = await createBatch(job);
+      }
 
-    let locationPromise: ReturnType<typeof getCurrentCoordinates> | undefined;
-    if (job.options.latitude == null || job.options.longitude == null) {
+      let locationPromise: ReturnType<typeof getCurrentCoordinates> | undefined;
+      if (job.options.latitude == null || job.options.longitude == null) {
+        let metadataValues: Record<string, unknown> = {};
+        try {
+          const parsedMetadata = JSON.parse(job.options.metadata) as unknown;
+          if (
+            parsedMetadata &&
+            typeof parsedMetadata === 'object' &&
+            !Array.isArray(parsedMetadata)
+          ) {
+            metadataValues = parsedMetadata as Record<string, unknown>;
+          }
+        } catch {
+          // Metadata is optional; continue with device coordinates.
+        }
+        const hasLatitude =
+          job.options.latitude != null ||
+          metadataValues.latitude != null ||
+          metadataValues.Latitude != null;
+        const hasLongitude =
+          job.options.longitude != null ||
+          metadataValues.longitude != null ||
+          metadataValues.Longitude != null;
+        if (!hasLatitude || !hasLongitude) {
+          locationPromise = getCurrentCoordinates();
+        }
+      }
+
+      const captureTargets = batch.uploads.slice(0, job.images.length);
+      await mapWithConcurrency(
+        captureTargets,
+        IMAGE_IO_CONCURRENCY,
+        async (target, index) => {
+          const image = job.images[index];
+          if (!image) throw new Error(`Local image ${index + 1} is missing.`);
+
+          const imageResponse = await fetch(image.imageUri);
+          if (!imageResponse.ok) {
+            throw new Error(`Unable to read local image ${index + 1}.`);
+          }
+          const uploadResponse = await fetch(target.upload_url, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'image/jpeg' },
+            body: await imageResponse.blob(),
+          });
+          if (!uploadResponse.ok) {
+            throw new Error(
+              `Uploading image ${index + 1} failed with HTTP ${uploadResponse.status}.`
+            );
+          }
+        }
+      );
+
+      if (locationPromise) {
+        const location = await locationPromise;
+        if (location) {
+          job.options.latitude ??= location.latitude;
+          job.options.longitude ??= location.longitude;
+          await updateJob(job);
+        }
+      }
+
+      const panoramaTarget = batch.uploads[job.images.length];
+      if (job.panoramaSourceUris && panoramaTarget) {
+        await uploadPanorama(job.panoramaSourceUris, panoramaTarget);
+      }
+
+      const authSession = await getSDKAuthSession();
+      const accessToken = await getSDKAccessToken();
+      if (!authSession) throw new Error('IR SDK is not initialized.');
+      const confirmUrl = `${authSession.apiBaseUrl}/uploads/confirm`;
       let metadataValues: Record<string, unknown> = {};
       try {
         const parsedMetadata = JSON.parse(job.options.metadata) as unknown;
@@ -741,200 +847,145 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
           metadataValues = parsedMetadata as Record<string, unknown>;
         }
       } catch {
-        // Metadata is optional; continue with device coordinates.
+        // Metadata is optional for per-image fields; continue with empty values.
       }
-      const hasLatitude =
-        job.options.latitude != null ||
-        metadataValues.latitude != null ||
-        metadataValues.Latitude != null;
-      const hasLongitude =
-        job.options.longitude != null ||
-        metadataValues.longitude != null ||
-        metadataValues.Longitude != null;
-      if (!hasLatitude || !hasLongitude) {
-        locationPromise = getCurrentCoordinates();
-      }
-    }
-
-    await mapWithConcurrency(
-      batch.uploads,
-      IMAGE_IO_CONCURRENCY,
-      async (target, index) => {
-        const image = job.images[index];
-        if (!image) throw new Error(`Local image ${index + 1} is missing.`);
-
-        const imageResponse = await fetch(image.imageUri);
-        if (!imageResponse.ok) {
-          throw new Error(`Unable to read local image ${index + 1}.`);
+      const coordinateString = (value: unknown): string | undefined => {
+        if (typeof value !== 'string' && typeof value !== 'number') {
+          return undefined;
         }
-        const uploadResponse = await fetch(target.upload_url, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'image/jpeg' },
-          body: await imageResponse.blob(),
+        const normalized = String(value).trim();
+        if (!normalized || !Number.isFinite(Number(normalized))) return undefined;
+        return normalized;
+      };
+      const latitude = coordinateString(
+        job.options.latitude ?? metadataValues.latitude ?? metadataValues.Latitude
+      );
+      const longitude = coordinateString(
+        job.options.longitude ??
+          metadataValues.longitude ??
+          metadataValues.Longitude
+      );
+      const confirmBody = {
+        batch_id: batch.batch_id,
+        facing_count: job.options.facing_count || '[]',
+        metadata: job.options.metadata,
+        app_version: job.options.app_version,
+        image_count: String(job.images.length),
+        user_id: authSession?.appUserId || job.options.user_id,
+        store_id: job.options.store_id,
+        project_id: authSession?.projectId || job.options.project_id,
+        app_id: job.options.app_id,
+        category_id: job.options.category_id,
+        category_name: job.options.category_name,
+        sub_category: job.options.sub_category,
+        shelf_type: job.options.shelf_type,
+        images_list: captureTargets.map(({ object_key }, index) => {
+          const image = job.images[index];
+          const direction = image?.captureMetadata?.direction;
+          const overlapValues = image?.captureMetadata?.overlapValues ?? {
+            left: direction === 'right' ? 1 : 0,
+            right: direction === 'left' ? 1 : 0,
+            top: direction === 'down' ? 1 : 0,
+            bottom: 0,
+          };
+          const directionCode =
+            direction === 'right'
+              ? 1
+              : direction === 'down'
+                ? 2
+                : direction === 'left'
+                  ? 3
+                  : 0;
+          const position =
+            image?.captureMetadata?.position ??
+            (index === 0
+              ? [0, 0, 0]
+              : [index, 0, directionCode]);
+          return {
+            object_key,
+            ...(latitude !== undefined ? { latitude } : {}),
+            ...(longitude !== undefined ? { longitude } : {}),
+            zoom_level: String(image?.captureMetadata?.zoomLevel ?? 1),
+            app_timestamp: image?.captureMetadata?.appTimestamp ?? job.createdAt,
+            crop_coordinates: JSON.stringify(
+              image?.crop ?? { x: 0, y: 0, width: 1, height: 1 }
+            ),
+            // The DB procedure stores this flag as SMALLINT (0/1), not boolean.
+            last_image_flag: index === job.images.length - 1 ? '1' : '0',
+            overlap_values: JSON.stringify(overlapValues),
+            dimension: image?.captureMetadata
+              ? `${image.captureMetadata.width}x${image.captureMetadata.height}`
+              : '',
+            seq_no: String((job.sequenceOffset ?? 0) + index + 1),
+            orientation:
+              image?.orientation ?? job.options.capture_orientation ?? '',
+            position: JSON.stringify(position),
+          };
+        }),
+      };
+      console.info('[IR SDK][Session Upload] Confirm API request', {
+        url: confirmUrl,
+        method: 'POST',
+        authorization: accessToken
+          ? `Bearer ${maskAccessToken(accessToken)}`
+          : 'missing',
+        accessTokenPresent: Boolean(accessToken),
+        body: confirmBody,
+      });
+      if (__DEV__) {
+        console.info('[IR SDK][Session Upload] Confirm API debug token', {
+          authorization: accessToken ? `Bearer ${accessToken}` : 'missing',
         });
-        if (!uploadResponse.ok) {
-          throw new Error(
-            `Uploading image ${index + 1} failed with HTTP ${uploadResponse.status}.`
-          );
-        }
       }
-    );
+      let confirmResponse: Response;
+      try {
+        confirmResponse = await fetch(confirmUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify(confirmBody),
+        });
+      } catch (error) {
+        console.error('[IR SDK][Session Upload] Confirm API network error', {
+          url: confirmUrl,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
+      const confirmResponseBody = await confirmResponse.text();
+      console.info('[IR SDK][Session Upload] Confirm API response', {
+        url: confirmUrl,
+        httpStatus: confirmResponse.status,
+        ok: confirmResponse.ok,
+        body: confirmResponseBody,
+      });
+      if (!confirmResponse.ok) {
+        throw new Error(
+          `Confirming upload failed with HTTP ${confirmResponse.status}${confirmResponseBody ? `: ${confirmResponseBody}` : '.'}`
+        );
+      }
 
-    if (locationPromise) {
-      const location = await locationPromise;
-      if (location) {
-        job.options.latitude ??= location.latitude;
-        job.options.longitude ??= location.longitude;
+      if (panoramaTarget) {
+        job.panoramaObjectKey = panoramaTarget.object_key;
         await updateJob(job);
       }
     }
-
-    const authSession = await getSDKAuthSession();
-    const accessToken = await getSDKAccessToken();
-    if (!authSession) throw new Error('IR SDK is not initialized.');
-    const confirmUrl = `${authSession.apiBaseUrl}/uploads/confirm`;
-    let metadataValues: Record<string, unknown> = {};
-    try {
-      const parsedMetadata = JSON.parse(job.options.metadata) as unknown;
-      if (
-        parsedMetadata &&
-        typeof parsedMetadata === 'object' &&
-        !Array.isArray(parsedMetadata)
-      ) {
-        metadataValues = parsedMetadata as Record<string, unknown>;
-      }
-    } catch {
-      // Metadata is optional for per-image fields; continue with empty values.
-    }
-    const coordinateString = (value: unknown): string | undefined => {
-      if (typeof value !== 'string' && typeof value !== 'number') {
-        return undefined;
-      }
-      const normalized = String(value).trim();
-      if (!normalized || !Number.isFinite(Number(normalized))) return undefined;
-      return normalized;
-    };
-    const latitude = coordinateString(
-      job.options.latitude ?? metadataValues.latitude ?? metadataValues.Latitude
-    );
-    const longitude = coordinateString(
-      job.options.longitude ??
-        metadataValues.longitude ??
-        metadataValues.Longitude
-    );
-    const confirmBody = {
-      batch_id: batch.batch_id,
-      facing_count: job.options.facing_count || '[]',
-      metadata: job.options.metadata,
-      app_version: job.options.app_version,
-      image_count: String(job.images.length),
-      user_id: authSession?.appUserId || job.options.user_id,
-      store_id: job.options.store_id,
-      project_id: authSession?.projectId || job.options.project_id,
-      app_id: job.options.app_id,
-      category_id: job.options.category_id,
-      category_name: job.options.category_name,
-      sub_category: job.options.sub_category,
-      shelf_type: job.options.shelf_type,
-      images_list: batch.uploads.map(({ object_key }, index) => {
-        const image = job.images[index];
-        const direction = image?.captureMetadata?.direction;
-        const overlapValues = image?.captureMetadata?.overlapValues ?? {
-          left: direction === 'right' ? 1 : 0,
-          right: direction === 'left' ? 1 : 0,
-          top: direction === 'down' ? 1 : 0,
-          bottom: 0,
-        };
-        const directionCode =
-          direction === 'right'
-            ? 1
-            : direction === 'down'
-              ? 2
-              : direction === 'left'
-                ? 3
-                : 0;
-        const position =
-          image?.captureMetadata?.position ??
-          (index === 0
-            ? [0, 0, 0]
-            : [index, 0, directionCode]);
-        return {
-          object_key,
-          ...(latitude !== undefined ? { latitude } : {}),
-          ...(longitude !== undefined ? { longitude } : {}),
-          zoom_level: String(image?.captureMetadata?.zoomLevel ?? 1),
-          app_timestamp: image?.captureMetadata?.appTimestamp ?? job.createdAt,
-          crop_coordinates: JSON.stringify(
-            image?.crop ?? { x: 0, y: 0, width: 1, height: 1 }
-          ),
-          // The DB procedure stores this flag as SMALLINT (0/1), not boolean.
-          last_image_flag: index === job.images.length - 1 ? '1' : '0',
-          overlap_values: JSON.stringify(overlapValues),
-          dimension: image?.captureMetadata
-            ? `${image.captureMetadata.width}x${image.captureMetadata.height}`
-            : '',
-          seq_no: String((job.sequenceOffset ?? 0) + index + 1),
-          orientation:
-            image?.orientation ?? job.options.capture_orientation ?? '',
-          position: JSON.stringify(position),
-        };
-      }),
-    };
-    console.info('[IR SDK][Session Upload] Confirm API request', {
-      url: confirmUrl,
-      method: 'POST',
-      authorization: accessToken
-        ? `Bearer ${maskAccessToken(accessToken)}`
-        : 'missing',
-      accessTokenPresent: Boolean(accessToken),
-      body: confirmBody,
-    });
-    if (__DEV__) {
-      console.info('[IR SDK][Session Upload] Confirm API debug token', {
-        authorization: accessToken ? `Bearer ${accessToken}` : 'missing',
-      });
-    }
-    let confirmResponse: Response;
-    try {
-      confirmResponse = await fetch(confirmUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${accessToken}`,
-        },
-        body: JSON.stringify(confirmBody),
-      });
-    } catch (error) {
-      console.error('[IR SDK][Session Upload] Confirm API network error', {
-        url: confirmUrl,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      throw error;
-    }
-    const confirmResponseBody = await confirmResponse.text();
-    console.info('[IR SDK][Session Upload] Confirm API response', {
-      url: confirmUrl,
-      httpStatus: confirmResponse.status,
-      ok: confirmResponse.ok,
-      body: confirmResponseBody,
-    });
-    if (!confirmResponse.ok) {
-      throw new Error(
-        `Confirming upload failed with HTTP ${confirmResponse.status}${confirmResponseBody ? `: ${confirmResponseBody}` : '.'}`
-      );
-    }
+    const batchId = job.batch!.batch_id;
+    if (job.panoramaObjectKey) await registerPanorama(batchId, job.panoramaObjectKey);
 
     // The host application renders and persists these images after the SDK
     // closes, so return durable local device URIs instead of server URLs.
     const urls = job.images.map(({ imageUri }) => imageUri);
     try {
-      await saveUploadedJobHistory(job, batch.batch_id);
+      await saveUploadedJobHistory(job, batchId);
     } catch {
       // Upload success must not be retried just because local UI history could
       // not be written.
     }
     await removeJob(job.id);
-    return sessionResult(urls, batch.batch_id);
+    return sessionResult(urls, batchId);
   } finally {
     activeJobIds.delete(job.id);
   }
@@ -966,9 +1017,18 @@ export async function uploadSessionImages(
     })
   );
 
+  const durableUris = new Map(
+    images.map(({ imageUri }, index) => [imageUri, persistentImages[index]!.imageUri])
+  );
+  const durableUri = (uri: string) => durableUris.get(uri) ?? uri;
+  const panoramaSourceUris = Platform.OS === 'android' && options.shelf_type === 'shelf'
+    ? (captureProgress?.images ?? persistentImages).map(({ imageUri }) => durableUri(imageUri))
+    : undefined;
+
   const job: StoredSessionUpload = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     images: persistentImages,
+    panoramaSourceUris,
     imageCount: persistentImages.length,
     sequenceOffset: captureProgress
       ? captureProgress.images.length - persistentImages.length
@@ -990,10 +1050,6 @@ export async function uploadSessionImages(
 
   const batchId = job.options.batch_id || batch?.batch_id;
   if (batchId && captureProgress) {
-    const durableUris = new Map(
-      images.map(({ imageUri }, index) => [imageUri, persistentImages[index]!.imageUri])
-    );
-    const durableUri = (uri: string) => durableUris.get(uri) ?? uri;
     try {
       await AsyncStorage.setItem(captureProgressKey(batchId), JSON.stringify({
         ...captureProgress,

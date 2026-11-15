@@ -107,6 +107,8 @@ const fallback: ImageProcessingModule = {
   },
 };
 /** Platform bridge. Individual fallbacks keep partially linked native builds safe. */
+export const SHELF_PANORAMA_MIN_OVERLAP_PERCENT = 15;
+
 export const imageProcessing: ImageProcessingModule = {
   analyzeBlur: nativeModule?.analyzeBlur ?? fallback.analyzeBlur,
   crop: nativeModule?.crop ?? fallback.crop,

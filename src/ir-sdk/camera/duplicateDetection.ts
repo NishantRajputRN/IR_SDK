@@ -32,7 +32,10 @@ export async function verifyDuplicateMatch(
 }
 
 export async function createImageFingerprint(uri: string): Promise<string> {
-  const image = await loadImage({ filePath: uri });
+  return fingerprintImage(await loadImage({ filePath: uri }));
+}
+
+export async function fingerprintImage(image: Awaited<ReturnType<typeof loadImage>>): Promise<string> {
   const raw = await image.resize(SIZE, SIZE).toRawPixelDataAsync();
   const channels = raw.pixelFormat;
   const red = channels.indexOf('R');

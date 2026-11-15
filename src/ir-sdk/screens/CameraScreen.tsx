@@ -22,7 +22,7 @@ import {
 import Orientation, { OrientationType } from 'react-native-orientation-locker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import NativeIrSdk from '../../NativeIrSdk';
-import { imageProcessing } from '../native/ImageProcessing';
+import { imageProcessing, SHELF_PANORAMA_MIN_OVERLAP_PERCENT } from '../native/ImageProcessing';
 import { CameraOverlay } from '../components/CameraOverlay';
 import { ActionButton } from '../components/ui';
 import { useAlignment } from '../hooks/useAlignment';
@@ -86,6 +86,7 @@ export function CameraScreen() {
   useEffect(() => () => { activeCapture.current = null; }, []);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string>();
+  const [overlapRetake, setOverlapRetake] = useState(false);
   const [duplicateMatchPercent, setDuplicateMatchPercent] = useState<number | null>();
   const [deviceOrientation, setDeviceOrientation] = useState<OrientationType>();
   const [cameraViewport, setCameraViewport] = useState<{
@@ -106,7 +107,9 @@ export function CameraScreen() {
   );
   const photoOutput = usePhotoOutput({
     targetResolution,
-    qualityPrioritization: 'quality',
+    containerFormat: 'jpeg',
+    quality: 0.8,
+    qualityPrioritization: 'speed',
   });
   const outputs = useMemo(() => [photoOutput], [photoOutput]);
 
@@ -161,7 +164,7 @@ export function CameraScreen() {
   const canUpload = isProductFrontBackCapture
     ? hasBarcodeImage && hasFacingImage
     : capturedImages.length - resumedImageCount >= requiredImageCount;
-  const ghostPercent = 30;
+  const ghostPercent = 40;
   const previewHeight = isLandscape ? height : Math.max(360, height - 227);
   const landscapeControlsWidth = 76;
   const landscapeControlsRight = 20 + insets.right;
@@ -315,7 +318,7 @@ export function CameraScreen() {
         {showLabel && (
           <View style={styles.overlapGuideLabel}>
             <Text style={styles.overlapGuideLabelText}>
-              ALIGN PREVIOUS {ghostPercent}%
+              ALIGN PREVIOUS · AIM FOR {ghostPercent}%
             </Text>
           </View>
         )}
@@ -415,25 +418,29 @@ export function CameraScreen() {
     };
   }, []);
 
-  const overlapReference = Platform.OS === 'android' && !isProductFrontBackCapture &&
+  const canCheckOverlap = Platform.OS === 'android' &&
+    typeof NativeIrSdk.checkShelfOverlap === 'function';
+  const overlapReference = canCheckOverlap && !isProductFrontBackCapture &&
     ghostGuideDirection ? ghostImageUri : undefined;
   const [liveOverlap, setLiveOverlap] = useState<{
     reference: string;
     direction: typeof ghostGuideDirection;
     landscape: boolean;
     matches: boolean;
+    hint: string;
   }>();
 
   useEffect(() => {
     setLiveOverlap(undefined);
-    if (!overlapReference || !cameraReady || !hasPermission || !device ||
+    if (!overlapReference || !ghostGuideDirection || !cameraReady || !hasPermission || !device ||
         busy || wrongOrientation || directionRequired) return;
 
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
+    const direction = ghostGuideDirection;
     const checkOverlap = async () => {
-      let snapshotPath: string | undefined;
-      let panoramaPath: string | undefined;
+      let previewPath: string | undefined;
+
       try {
         if (AppState.currentState !== 'active' || !camera.current) {
           if (!stopped) setLiveOverlap(undefined);
@@ -449,32 +456,62 @@ export function CameraScreen() {
         const frame = isLandscape && (left > 0 || top > 0)
           ? snapshot.crop(left, top, left + contentWidth, top + contentHeight)
           : snapshot;
-        const scale = Math.min(1, 1200 / Math.max(frame.width, frame.height));
-        snapshotPath = await frame.resize(
-          Math.round(frame.width * scale),
-          Math.round(frame.height * scale)
-        ).saveToTemporaryFileAsync('jpg', 85);
+        const scale = Math.min(1, 800 / Math.max(frame.width, frame.height));
+        const preview = scale < 1
+          ? frame.resize(Math.round(frame.width * scale), Math.round(frame.height * scale))
+          : frame;
+        previewPath = await preview.saveToTemporaryFileAsync('jpg', 85);
         if (stopped) return;
-        const result = await imageProcessing.stitchImages([overlapReference, snapshotPath], 10);
-        panoramaPath = result.combinedImagePath;
+        let result = await NativeIrSdk.checkShelfOverlap(
+          overlapReference, previewPath, direction, SHELF_PANORAMA_MIN_OVERLAP_PERCENT, true
+        );
+        // Some Android previews already return the camera content without bars.
+        // Retry the original framing if the landscape crop did not match.
+        if (!result.matches && frame !== snapshot && !stopped) {
+          const originalScale = Math.min(1, 800 / Math.max(snapshot.width, snapshot.height));
+          const original = originalScale < 1
+            ? snapshot.resize(Math.round(snapshot.width * originalScale), Math.round(snapshot.height * originalScale))
+            : snapshot;
+          const originalPath = await original.saveToTemporaryFileAsync('jpg', 85);
+          try {
+            if (stopped) return;
+            result = await NativeIrSdk.checkShelfOverlap(
+              overlapReference, originalPath, direction, SHELF_PANORAMA_MIN_OVERLAP_PERCENT, true
+            );
+          } finally {
+            await NativeIrSdk.deleteFile(originalPath).catch(() => {});
+          }
+        }
+        const tooMuchOverlap = result.overlapPercent > ghostPercent + 18;
+        const matches = result.matches && !tooMuchOverlap;
+        const move = direction === 'down' ? 'Move down' :
+          direction === 'left' ? 'Move left' : 'Move right';
+        let hint = 'Match a price tag or shelf edge in the guide';
+        if (result.matches) {
+          if (tooMuchOverlap) {
+            hint = move + ' a little more';
+          } else if (Math.abs(result.drift) > 0.12) {
+            hint = direction === 'down'
+              ? (result.drift > 0 ? 'Move slightly left' : 'Move slightly right')
+              : (result.drift > 0 ? 'Move slightly up' : 'Move slightly down');
+          } else {
+            hint = 'Ready to capture';
+          }
+        }
         if (!stopped) setLiveOverlap({
-          reference: overlapReference, direction: ghostGuideDirection,
-          landscape: isLandscape, matches: true,
+          reference: overlapReference, direction, landscape: isLandscape, matches, hint,
         });
       } catch (error) {
         if (!stopped) {
-          const insufficientOverlap = error instanceof Error && /insufficient overlap/i.test(error.message);
-          if (!insufficientOverlap) console.warn('[IR SDK][Camera] Live overlap check failed', error);
-          setLiveOverlap(insufficientOverlap
-            ? { reference: overlapReference, direction: ghostGuideDirection,
-                landscape: isLandscape, matches: false }
-            : undefined);
+          console.warn('[IR SDK][Camera] Live overlap check failed', error);
+          setLiveOverlap({
+            reference: overlapReference, direction, landscape: isLandscape, matches: false,
+            hint: 'Alignment check unavailable. Hold steady to retry.',
+          });
         }
       } finally {
-        await Promise.all([snapshotPath, panoramaPath].map(async (path) => {
-          if (path) await NativeIrSdk.deleteFile(path).catch(() => {});
-        }));
-        if (!stopped) timer = setTimeout(checkOverlap, 500);
+        if (previewPath) await NativeIrSdk.deleteFile(previewPath).catch(() => {});
+        if (!stopped) timer = setTimeout(checkOverlap, 250);
       }
     };
     timer = setTimeout(checkOverlap, 300);
@@ -483,21 +520,20 @@ export function CameraScreen() {
       clearTimeout(timer);
     };
   }, [overlapReference, ghostGuideDirection, isLandscape, cameraReady, hasPermission,
-    device, busy, wrongOrientation, directionRequired, landscapePreviewAspect]);
+    device, busy, wrongOrientation, directionRequired, landscapePreviewAspect, ghostPercent]);
 
-  const overlapMatches = liveOverlap?.reference === overlapReference &&
+  const currentOverlap = liveOverlap?.reference === overlapReference &&
     liveOverlap?.direction === ghostGuideDirection && liveOverlap?.landscape === isLandscape
-    ? liveOverlap?.matches : undefined;
+    ? liveOverlap : undefined;
+  const overlapMatches = currentOverlap?.matches;
   const showOverlapFailure = Boolean(overlapReference) && overlapMatches === false;
-  const showTiltBorder = hasPermission && Boolean(device) && !alignment.isAligned &&
-    (alignment.horizontalError !== 0 || alignment.verticalError !== 0);
-  const showAlignedBorder = hasPermission && Boolean(device) && alignment.isAligned &&
-    (!overlapReference || overlapMatches === true);
-  const captureDisabled = !device || !cameraReady || busy ||
-    wrongOrientation || directionRequired || showTiltBorder;
+  const showAlignedBorder = hasPermission && Boolean(device) && overlapMatches === true;
+  const captureDisabled = !hasPermission || !device || !cameraReady || busy || uploading ||
+    wrongOrientation || directionRequired ||
+    (Boolean(overlapReference) && overlapMatches !== true);
 
   const capture = async () => {
-    if (showTiltBorder) return;
+    if (captureDisabled || AppState.currentState !== 'active') return;
     if (activeCapture.current || duplicateMatchPercent !== undefined) return;
     if (!hasPermission) {
       setError('Allow camera access before capturing.');
@@ -511,6 +547,15 @@ export function CameraScreen() {
     activeCapture.current = shot;
     setBusy(true);
     setError(undefined);
+    setOverlapRetake(false);
+    captureFlash.stopAnimation();
+    captureFlash.setValue(0.36);
+    Animated.timing(captureFlash, {
+      toValue: 0,
+      duration: 220,
+      useNativeDriver: true,
+    }).start();
+    let rejectedPhotoUri: string | undefined;
     try {
       const appTimestamp = toLocalIsoTimestamp(new Date(shot));
       const photo = await captureShelfPhoto(
@@ -518,6 +563,7 @@ export function CameraScreen() {
         canUseFlash && device?.hasFlash ? flash : 'off',
         captureOrientation
       );
+      rejectedPhotoUri = photo.imageUri;
       if (activeCapture.current !== shot) return;
       // Fingerprint the photo in its final orientation.
       await ensureCapturedPhotoExifOrientation(
@@ -548,18 +594,19 @@ export function CameraScreen() {
         }
       }
       if (duplicateFingerprint) {
+        const latestReference = references[references.length - 1];
         for (const reference of references.reverse()) {
-          const confirmed = await verifyDuplicateMatch(photo.imageUri, reference.uri);
-          if (activeCapture.current !== shot) return;
-          if (confirmed !== undefined) {
-            console.info('[IR SDK][Camera] XFeat duplicate comparison', { confirmed });
-          }
-          if (confirmed === true) {
-            setDuplicateMatchPercent(null);
-            return;
+          // Check every shot by fingerprint, and use the model for the most
+          // recent shot or the frame currently used as the overlap guide.
+          if (reference === latestReference || reference.uri === overlapReference) {
+            const confirmed = await verifyDuplicateMatch(photo.imageUri, reference.uri);
+            if (activeCapture.current !== shot) return;
+            if (confirmed === true) {
+              setDuplicateMatchPercent(null);
+              return;
+            }
           }
 
-          // A negative feature match can miss near-identical framing.
           const fingerprint = reference.fingerprint ??
             await createImageFingerprint(reference.uri).catch(error => {
               console.warn('[IR SDK][Camera] Duplicate reference could not be read', error);
@@ -578,6 +625,43 @@ export function CameraScreen() {
         }
       }
       if (activeCapture.current !== shot) return;
+      if (Platform.OS === 'android' && metadata.shelfType === 'shelf' &&
+          !isProductFrontBackCapture && capturedImages.length > 0) {
+        try {
+          if (overlapReference && ghostGuideDirection) {
+            const result = await NativeIrSdk.checkShelfOverlap(
+              overlapReference, photo.imageUri, ghostGuideDirection,
+              SHELF_PANORAMA_MIN_OVERLAP_PERCENT, false
+            );
+            if (activeCapture.current !== shot) return;
+            // A landscape preview can match at its smaller feature scale
+            // even when the higher resolution descriptor set misses the pair.
+            const matches = result.matches || (isLandscape && (await NativeIrSdk.checkShelfOverlap(
+              overlapReference, photo.imageUri, ghostGuideDirection,
+              SHELF_PANORAMA_MIN_OVERLAP_PERCENT, true
+            )).matches);
+            if (activeCapture.current !== shot) return;
+            if (!matches) {
+              setOverlapRetake(true);
+              return;
+            }
+          } else {
+            const { combinedImagePath } = await imageProcessing.stitchImages(
+              [...capturedImages.map(({ imageUri }) => imageUri), photo.imageUri],
+              SHELF_PANORAMA_MIN_OVERLAP_PERCENT
+            );
+            await NativeIrSdk.deleteFile(combinedImagePath).catch(() => {});
+          }
+        } catch (validationError) {
+          if (activeCapture.current === shot) {
+            setError(validationError instanceof Error
+              ? validationError.message
+              : 'Could not stitch this photo. Retake with more of the previous shelf visible.');
+          }
+          return;
+        }
+        if (activeCapture.current !== shot) return;
+      }
       if (!orientationSelected) {
         setOrientation(captureOrientation);
         if (captureOrientation === 'landscape') {
@@ -607,13 +691,7 @@ export function CameraScreen() {
         captureMetadata,
         orientation: captureOrientation,
       });
-      captureFlash.stopAnimation();
-      captureFlash.setValue(0.36);
-      Animated.timing(captureFlash, {
-        toValue: 0,
-        duration: 220,
-        useNativeDriver: true,
-      }).start();
+      rejectedPhotoUri = undefined;
     } catch (captureError) {
       if (activeCapture.current !== shot) return;
       setError(
@@ -623,12 +701,34 @@ export function CameraScreen() {
           : 'Capture failed. Check camera availability and try again.'
       );
     } finally {
+      if (rejectedPhotoUri) void NativeIrSdk.deleteFile(rejectedPhotoUri).catch(() => {});
       if (activeCapture.current === shot) {
         activeCapture.current = null;
         setBusy(false);
       }
     }
   };
+
+  // Allow one automatic attempt per shot. A rejected shot can be retried
+  // manually without repeatedly firing while the phone is held still.
+  const automaticCaptureAttempt = useRef<string | undefined>(undefined);
+  const automaticCaptureKey = overlapReference && ghostGuideDirection && capturedImages.length > 0
+    ? JSON.stringify([capturedImages.length, overlapReference, ghostGuideDirection])
+    : undefined;
+  useEffect(() => {
+    // Rearm after the user loses alignment and finds a new valid match.
+    // A pending check after capture does not rearm the shutter.
+    if (overlapMatches === false && !busy && duplicateMatchPercent === undefined) {
+      automaticCaptureAttempt.current = undefined;
+    }
+    if (!automaticCaptureKey || captureDisabled || overlapMatches !== true ||
+        duplicateMatchPercent !== undefined || activeCapture.current ||
+        AppState.currentState !== 'active' ||
+        automaticCaptureAttempt.current === automaticCaptureKey) return;
+
+    automaticCaptureAttempt.current = automaticCaptureKey;
+    void capture();
+  }, [automaticCaptureKey, busy, captureDisabled, overlapMatches, duplicateMatchPercent, capture]);
 
   const closeCamera = () => {
     if (onClose) {
@@ -675,6 +775,12 @@ export function CameraScreen() {
 
   const instruction =
     error ??
+    (busy ? 'Checking photo…' : undefined) ??
+    (overlapReference && !wrongOrientation && !directionRequired
+      ? (overlapRetake && !overlapMatches && !currentOverlap
+        ? 'Retake: keep more of the previous shelf in the guide'
+        : currentOverlap?.hint ?? 'Checking overlap…')
+      : undefined) ??
     (!hasRequestedCamera && device
       ? 'Rear camera unavailable — using the available camera.'
       : undefined);
@@ -789,7 +895,7 @@ export function CameraScreen() {
           height: landscapePreviewHeight,
           opacity: captureFlash,
         }]} />
-        {(showTiltBorder || showOverlapFailure || showAlignedBorder) && (
+        {(showOverlapFailure || showAlignedBorder) && (
           <View pointerEvents="none" style={[styles.tiltPreviewBorder, showAlignedBorder && styles.alignedPreviewBorder, {
             left: landscapeVisiblePreviewLeft,
             top: landscapePreviewTop,
@@ -799,6 +905,7 @@ export function CameraScreen() {
         )}
         <CameraOverlay
           alignment={alignment}
+          showLevel={false}
           orientation={captureOrientation}
           showDirections={Boolean(previousImageUri) && !isProductFrontBackCapture}
           selectedDirection={captureDirection}
@@ -850,15 +957,24 @@ export function CameraScreen() {
           </Pressable>
         </View>
 
-        {instruction && <Text
-          numberOfLines={2}
-          style={[
-            styles.landscapeInstruction,
-            { bottom: 20 + insets.bottom },
-          ]}
-        >
-          {instruction}
-        </Text>}
+        {!!instruction && (
+          <View pointerEvents="none" style={{
+            position: 'absolute',
+            left: landscapeVisiblePreviewLeft,
+            top: landscapePreviewTop,
+            width: landscapeVisiblePreviewWidth,
+            height: landscapePreviewHeight,
+            justifyContent: 'center',
+          }}>
+            <Text numberOfLines={2} style={[styles.landscapeInstruction, {
+              position: 'relative',
+              bottom: 0,
+              maxWidth: '80%',
+            }]}>
+              {instruction}
+            </Text>
+          </View>
+        )}
 
         <View
           style={[
@@ -981,23 +1097,16 @@ export function CameraScreen() {
           <Text style={styles.closeText}>×</Text>
         </Pressable>
       </View>
-      {!alignment.isAligned && (
-        <View style={styles.tiltAlert}>
-          <Text style={styles.tiltIcon}>⚠</Text>
-          <Text style={styles.tiltText}>
-            Tilt alert! Adjust for straight photos.
-          </Text>
-        </View>
-      )}
       <View style={styles.preview}>
         {cameraPreview}
         {overlapGuide}
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.captureFlash, { opacity: captureFlash }]} />
-        {(showTiltBorder || showOverlapFailure || showAlignedBorder) && (
+        {(showOverlapFailure || showAlignedBorder) && (
           <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.tiltPreviewBorder, showAlignedBorder && styles.alignedPreviewBorder]} />
         )}
         <CameraOverlay
           alignment={alignment}
+          showLevel={false}
           orientation={captureOrientation}
           showDirections={Boolean(previousImageUri) && !isProductFrontBackCapture}
           selectedDirection={captureDirection}
@@ -1012,6 +1121,9 @@ export function CameraScreen() {
             <Text style={styles.barcodeValue}>{metadata.barcode}</Text>
             {!!captureGuide && <Text style={styles.captureGuideText}>{captureGuide}</Text>}
           </View>
+        )}
+        {!!instruction && (
+          <Text numberOfLines={2} style={styles.landscapeInstruction}>{instruction}</Text>
         )}
       </View>
       <View

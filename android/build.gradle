@@ -36,7 +36,18 @@ android {
 
   compileSdkVersion getExtOrDefault("compileSdkVersion")
 
+  ndkVersion rootProject.ext.has('ndkVersion') ? rootProject.ext.ndkVersion : '27.1.12297006'
+
+  externalNativeBuild {
+    cmake {
+      path 'src/main/cpp/CMakeLists.txt'
+      version '3.22.1'
+    }
+  }
+
   defaultConfig {
+    consumerProguardFiles 'openpano-consumer-rules.pro'
+
     minSdkVersion getExtOrDefault("minSdkVersion")
   }
 

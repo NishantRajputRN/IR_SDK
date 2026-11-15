@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   ActivityIndicator,
   Image,
   PanResponder,
-  PermissionsAndroid,
   Platform,
   Pressable,
   ScrollView,
@@ -15,9 +14,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAudit } from '../context/AuditContext';
-import { ActionButton } from '../components/ui';
-import { imageProcessing } from '../native/ImageProcessing';
-import IrSdk from '../../NativeIrSdk';
+import { imageProcessing, SHELF_PANORAMA_MIN_OVERLAP_PERCENT } from '../native/ImageProcessing';
 
 export function ReviewScreen() {
   const insets = useSafeAreaInsets();
@@ -37,61 +34,85 @@ export function ReviewScreen() {
   const [panoramaUri, setPanoramaUri] = useState<string>();
   const [showPanorama, setShowPanorama] = useState(false);
   const [showUndoDialog, setShowUndoDialog] = useState(false);
-  const [savingPanorama, setSavingPanorama] = useState(false);
-  const saveInProgress = useRef(false);
+  const stitchInProgress = useRef(false);
+  const autoPreviewStarted = useRef(false);
   const canPreviewPanorama = Platform.OS === 'android' &&
     metadata.shelfType === 'shelf' && capturedImages.length > 1;
   const displayedUri = showPanorama ? panoramaUri : capturedImages[selectedIndex]?.imageUri;
   const photoCount = capturedImages.length;
-  const photoSwipe = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponder: (_, { dx, dy }) =>
-      !showPanorama && photoCount > 1 && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy),
-    onPanResponderRelease: (_, { dx, dy }) => {
-      if (Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy)) return;
-      const direction = dx < 0 ? 1 : -1;
-      setSelectedIndex((index) => Math.max(0, Math.min(photoCount - 1, index + direction)));
-    },
-  }), [photoCount, showPanorama]);
+  const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0 });
+  const zoomRef = useRef(zoom);
+  const viewport = useRef({ width: 0, height: 0 });
+  useEffect(() => {
+    zoomRef.current = { scale: 1, x: 0, y: 0 };
+    setZoom(zoomRef.current);
+  }, [displayedUri, width, height]);
 
-  const downloadPanorama = async () => {
-    if (!panoramaUri || saveInProgress.current) return;
-    saveInProgress.current = true;
-    setSavingPanorama(true);
-    setMessage(undefined);
-    try {
-      if (typeof IrSdk.savePanorama !== 'function') {
-        throw new Error('Install the updated app to download panoramas.');
-      }
-      if (Platform.OS === 'android' && Number(Platform.Version) < 29) {
-        const permission = await PermissionsAndroid.request(
-          PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE
-        );
-        if (permission !== PermissionsAndroid.RESULTS.GRANTED) {
-          throw new Error('Allow storage access to download the panorama.');
+  const photoGestures = useMemo(() => {
+    let pinched = false;
+    let pinchDistance = 0;
+    let pinchScale = 1;
+    let start = zoomRef.current;
+    const update = (scale: number, x: number, y: number) => {
+      const maxX = viewport.current.width * (scale - 1) / 2;
+      const maxY = viewport.current.height * (scale - 1) / 2;
+      zoomRef.current = {
+        scale,
+        x: Math.max(-maxX, Math.min(maxX, x)),
+        y: Math.max(-maxY, Math.min(maxY, y)),
+      };
+      setZoom(zoomRef.current);
+    };
+    return PanResponder.create({
+      onMoveShouldSetPanResponder: (event, { dx, dy }) =>
+        event.nativeEvent.touches.length >= 2 || zoomRef.current.scale > 1 ||
+        (!showPanorama && photoCount > 1 && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)),
+      onPanResponderGrant: () => {
+        pinched = false;
+        pinchDistance = 0;
+        start = zoomRef.current;
+      },
+      onPanResponderMove: (event, { dx, dy }) => {
+        const [first, second] = event.nativeEvent.touches;
+        if (first && second) {
+          const distance = Math.hypot(first.pageX - second.pageX, first.pageY - second.pageY);
+          if (!pinchDistance) {
+            pinchDistance = distance;
+            pinchScale = zoomRef.current.scale;
+          }
+          pinched = true;
+          if (pinchDistance > 0) {
+            const scale = Math.max(1, Math.min(4, pinchScale * distance / pinchDistance));
+            update(scale, zoomRef.current.x, zoomRef.current.y);
+          }
+        } else if (pinched) {
+          pinchDistance = 0;
+        } else if (start.scale > 1) {
+          update(start.scale, start.x + dx, start.y + dy);
         }
-      }
-      const folder = await IrSdk.savePanorama(panoramaUri);
-      setMessage(`Panorama saved to ${folder}.`);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Unable to download the panorama.');
-    } finally {
-      saveInProgress.current = false;
-      setSavingPanorama(false);
-    }
-  };
+      },
+      onPanResponderRelease: (_, { dx, dy }) => {
+        if (pinched || start.scale > 1 || showPanorama || photoCount < 2 ||
+            Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy)) return;
+        const direction = dx < 0 ? 1 : -1;
+        setSelectedIndex((index) => Math.max(0, Math.min(photoCount - 1, index + direction)));
+      },
+    });
+  }, [photoCount, showPanorama]);
 
-  const previewPanorama = async () => {
+  const previewPanorama = useCallback(async () => {
+    if (stitchInProgress.current) return;
     if (panoramaUri) {
       setShowPanorama(true);
       return;
     }
+    stitchInProgress.current = true;
     setStitching(true);
     setMessage('Stitching shelf photos…');
     try {
       const result = await imageProcessing.stitchImages(
         capturedImages.map(({ imageUri }) => imageUri),
-        // Allow some framing drift from the 30% camera guide.
-        10
+        SHELF_PANORAMA_MIN_OVERLAP_PERCENT
       );
       setPanoramaUri(result.combinedImagePath);
       setShowPanorama(true);
@@ -99,9 +120,16 @@ export function ReviewScreen() {
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to stitch these photos.');
     } finally {
+      stitchInProgress.current = false;
       setStitching(false);
     }
-  };
+  }, [capturedImages, panoramaUri]);
+
+  useEffect(() => {
+    if (!canPreviewPanorama || autoPreviewStarted.current) return;
+    autoPreviewStarted.current = true;
+    void previewPanorama();
+  }, [canPreviewPanorama, previewPanorama]);
 
   const closeReview = () => {
     if (capturedImages.length > 0) goToStep('camera');
@@ -109,7 +137,7 @@ export function ReviewScreen() {
   };
 
   const confirmUndo = () => {
-    if (!undoLastCapture || stitching || savingPanorama) return;
+    if (!undoLastCapture || stitching) return;
     setShowUndoDialog(true);
   };
 
@@ -136,10 +164,16 @@ export function ReviewScreen() {
 
       <View style={[styles.content, landscape && styles.landscapeContent]}>
       <View style={[styles.viewer, landscape && styles.landscapeViewer]}>
-        <View style={styles.image} {...photoSwipe.panHandlers}>
+        <View
+          style={[styles.image, { overflow: 'hidden' }]}
+          onLayout={({ nativeEvent: { layout } }) => { viewport.current = layout; }}
+          {...photoGestures.panHandlers}
+        >
         <Image
           source={displayedUri ? { uri: displayedUri } : undefined}
-          style={styles.image}
+          style={[styles.image, {
+            transform: [{ translateX: zoom.x }, { translateY: zoom.y }, { scale: zoom.scale }],
+          }]}
           resizeMode="contain"
         />
         </View>
@@ -156,7 +190,7 @@ export function ReviewScreen() {
             accessibilityRole="button"
             accessibilityLabel="Preview panorama"
             accessibilityState={{ busy: stitching }}
-            disabled={stitching || savingPanorama}
+            disabled={stitching}
             onPress={previewPanorama}
             style={[styles.closeButton, styles.panoramaShortcut, undoLastCapture && styles.panoramaBesideUndo]}
           >
@@ -172,9 +206,9 @@ export function ReviewScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Delete last captured photo"
-            disabled={stitching || savingPanorama}
+            disabled={stitching}
             onPress={confirmUndo}
-            style={[styles.closeButton, styles.undoButton, (stitching || savingPanorama) && styles.disabledButton]}
+            style={[styles.closeButton, styles.undoButton, stitching && styles.disabledButton]}
           >
             <View pointerEvents="none" style={styles.undoIcon}>
               <View style={styles.undoCurve} />
@@ -220,16 +254,6 @@ export function ReviewScreen() {
           ))}
         </ScrollView>
 
-        <View style={landscape ? styles.sideActions : styles.actions}>
-          {canPreviewPanorama && showPanorama && (
-            <ActionButton
-              label={savingPanorama ? 'Saving…' : 'Download'}
-              variant="secondary"
-              disabled={stitching || savingPanorama}
-              onPress={downloadPanorama}
-            />
-          )}
-        </View>
       </View>
       </View>
       {message && (
@@ -372,7 +396,6 @@ const styles = StyleSheet.create({
   },
   compactSidePanel: { width: 74, paddingHorizontal: 8 },
   thumbnailColumn: { alignItems: 'center', gap: 8 },
-  sideActions: { paddingTop: 4 },
   viewer: {
     flex: 1,
     backgroundColor: '#000',
@@ -430,11 +453,5 @@ const styles = StyleSheet.create({
   thumbnailNumber: {
     position: 'absolute', right: 4, bottom: 4, color: '#fff', backgroundColor: '#101820',
     paddingHorizontal: 4, borderRadius: 4, fontSize: 10, fontWeight: '700',
-  },
-  actions: {
-    marginLeft: 'auto',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
   },
 });

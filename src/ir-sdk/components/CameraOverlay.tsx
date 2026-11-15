@@ -21,6 +21,7 @@ function DirectionArrowIcon({ direction, selected }: { direction: CaptureDirecti
 
 export function CameraOverlay({
   alignment,
+  showLevel = true,
   orientation,
   showDirections = false,
   selectedDirection,
@@ -29,6 +30,7 @@ export function CameraOverlay({
   gridBounds,
 }: {
   alignment: Alignment;
+  showLevel?: boolean;
   orientation: CaptureOrientation;
   showDirections?: boolean;
   selectedDirection?: CaptureDirection;
@@ -156,26 +158,30 @@ export function CameraOverlay({
           </AnimatedPressable>}
         </View>
       )}
-      <View pointerEvents="none" style={styles.horizontal}>
-        <View style={styles.horizontalTrack} />
-        <View
-          style={[
-            styles.dot,
-            horizontalAligned ? styles.green : styles.red,
-            { transform: [{ translateX: horizontalAligned ? 0 : horizontalOffset }] },
-          ]}
-        />
-      </View>
-      <View pointerEvents="none" style={styles.vertical}>
-        <View style={styles.verticalTrack} />
-        <View
-          style={[
-            styles.dot,
-            verticalAligned ? styles.green : styles.red,
-            { transform: [{ translateY: verticalAligned ? 0 : verticalOffset }] },
-          ]}
-        />
-      </View>
+      {showLevel && (
+        <>
+          <View pointerEvents="none" style={styles.horizontal}>
+            <View style={styles.horizontalTrack} />
+            <View
+              style={[
+                styles.dot,
+                horizontalAligned ? styles.green : styles.red,
+                { transform: [{ translateX: horizontalAligned ? 0 : horizontalOffset }] },
+              ]}
+            />
+          </View>
+          <View pointerEvents="none" style={styles.vertical}>
+            <View style={styles.verticalTrack} />
+            <View
+              style={[
+                styles.dot,
+                verticalAligned ? styles.green : styles.red,
+                { transform: [{ translateY: verticalAligned ? 0 : verticalOffset }] },
+              ]}
+            />
+          </View>
+        </>
+      )}
     </View>
   );
 }

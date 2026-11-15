@@ -27,6 +27,13 @@ export interface Spec extends TurboModule {
     points: ReadonlyArray<{ x: number; y: number }>;
     confidence: number;
   }>;
+  checkShelfOverlap(
+    referenceUri: string,
+    imageUri: string,
+    direction: string,
+    minimumOverlap: number,
+    live: boolean
+  ): Promise<{ matches: boolean; overlapPercent: number; drift: number }>;
   stitchImages(
     uris: ReadonlyArray<string>,
     minOverlapPercent: number

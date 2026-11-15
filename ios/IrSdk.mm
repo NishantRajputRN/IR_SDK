@@ -462,6 +462,17 @@ static NSDictionary *IRFindHorizontalOverlap(
   }
 }
 
+- (void)checkShelfOverlap:(NSString *)referenceUri
+                 imageUri:(NSString *)imageUri
+                direction:(NSString *)direction
+           minimumOverlap:(double)minimumOverlap
+                     live:(BOOL)live
+                  resolve:(RCTPromiseResolveBlock)resolve
+                   reject:(RCTPromiseRejectBlock)reject
+{
+  reject(@"E_SHELF_OVERLAP", @"Live shelf alignment is available on Android.", nil);
+}
+
 - (void)stitchImages:(NSArray<NSString *> *)uris
     minOverlapPercent:(double)minOverlapPercent
               resolve:(RCTPromiseResolveBlock)resolve

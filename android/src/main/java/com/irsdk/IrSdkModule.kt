@@ -406,6 +406,30 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  override fun checkShelfOverlap(
+    referenceUri: String, imageUri: String, direction: String,
+    minimumOverlap: Double, live: Boolean, promise: Promise
+  ) {
+    panoramaExecutor.execute {
+      try {
+        val maxSize = if (live) 800 else 1200
+        val overlap = ShelfPanorama.checkPair(referenceUri, direction, minimumOverlap, maxSize) { reference ->
+          val uri = if (reference) referenceUri else imageUri
+          decodeOrientedBitmap(uri.removePrefix("file://"), maxSize)
+        }
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("matches", overlap != null)
+          putDouble("overlapPercent", overlap?.percent ?: 0.0)
+          putDouble("drift", overlap?.drift ?: 0.0)
+        })
+      } catch (error: Exception) {
+        promise.reject("E_SHELF_OVERLAP", error.message, error)
+      } catch (error: LinkageError) {
+        promise.reject("E_SHELF_OVERLAP", "Could not load shelf alignment.", error)
+      }
+    }
+  }
+
   override fun stitchImages(
     uris: com.facebook.react.bridge.ReadableArray,
     minOverlapPercent: Double,
@@ -419,8 +443,28 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
       require(paths.isNotEmpty()) { "At least one image is required" }
       panoramaExecutor.execute {
         try {
-          val result = ShelfPanorama.stitch(paths.size, minOverlapPercent.coerceIn(10.0, 70.0)) {
-            decodeOrientedBitmap(paths[it], 1200)
+          // OpenPano is tuned for shelf captures. Other thresholds retain
+          // the existing stitcher, which enforces the requested minimum.
+          val panorama = if (minOverlapPercent == 15.0) {
+            try {
+              OpenPano.stitch(reactApplicationContext.cacheDir, paths.size) {
+                decodeOrientedBitmap(paths[it], 1200)
+              }
+            } catch (error: Exception) {
+              android.util.Log.w(NAME, "OpenPano failed; trying shelf stitcher", error)
+              null
+            } catch (error: LinkageError) {
+              android.util.Log.w(NAME, "OpenPano unavailable; trying shelf stitcher", error)
+              null
+            }
+          } else null
+          val result = if (panorama != null) {
+            android.util.Log.i(NAME, "Shelf panorama stitched with OpenPano")
+            ShelfPanorama.Result(panorama, emptyList())
+          } else {
+            ShelfPanorama.stitch(paths.size, minOverlapPercent.coerceIn(10.0, 70.0)) {
+              decodeOrientedBitmap(paths[it], 1200)
+            }
           }
           val outputFile = File(reactApplicationContext.cacheDir, "ir-stitched-${UUID.randomUUID()}.jpg")
           try {
