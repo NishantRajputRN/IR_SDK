@@ -24,6 +24,8 @@ import kotlin.math.max
 import kotlin.math.min
 
 internal object ShelfPanorama {
+  private const val GUIDE_EDGE_FRACTION = 0.45
+
   class InsufficientOverlap(message: String) : IllegalArgumentException(message)
 
   data class Match(val first: Int, val second: Int, val overlap: Double, val confidence: Double)
@@ -39,14 +41,14 @@ internal object ShelfPanorama {
     override fun close() = items.asReversed().forEach { it.release() }
   }
 
-  fun stitch(imageCount: Int, minimumOverlap: Double, decode: (Int) -> Bitmap): Result {
+  fun stitch(imageCount: Int, minimumOverlap: Double, maxSize: Int = 1200, decode: (Int) -> Bitmap): Result {
     check(OpenCVLoader.initLocal()) { "Could not initialize OpenCV for shelf stitching." }
     return Mats().use { scope ->
-      val sift = SIFT.create(1800)
+      val sift = SIFT.create(if (maxSize < 1200) 1000 else 1800)
       val matcher = BFMatcher.create(Core.NORM_L2, false)
       try {
         val frames = List(imageCount) { index ->
-          describe(scope, sift, 1200) { decode(index) }
+          describe(scope, sift, maxSize) { decode(index) }
         }
         val transforms = mutableListOf(scope.own(Mat.eye(3, 3, CvType.CV_64F)))
         val matches = mutableListOf<Match>()
@@ -97,7 +99,7 @@ internal object ShelfPanorama {
     }
   }
 
-  // Used only by the serialized panorama executor. Keep one reference in memory.
+  // Used only by the serialized overlap executor. Keep one reference in memory.
   private var referenceKey: Pair<String, Int>? = null
   private var referenceScope: Mats? = null
   private var referenceFrame: Frame? = null
@@ -135,8 +137,10 @@ internal object ShelfPanorama {
           "right" -> Edge.LEFT to Edge.RIGHT
           else -> throw IllegalArgumentException("Unknown capture direction")
         }
+        // Include the 40% ghost strip plus a margin for handheld framing.
         val alignment = align(source, target, matcher, minimumOverlap, "capture pair", edges.first)
-          ?: align(edgeFrame(source, edges.first, scope), edgeFrame(target, edges.second, scope),
+          ?: align(edgeFrame(source, edges.first, scope, GUIDE_EDGE_FRACTION),
+            edgeFrame(target, edges.second, scope, GUIDE_EDGE_FRACTION),
             matcher, minimumOverlap, "capture edges", edges.first)
           ?: return@use null
         scope.own(alignment.transform)
@@ -166,17 +170,17 @@ internal object ShelfPanorama {
     return projected
   }
 
-  private fun edgeFrame(frame: Frame, edge: Edge, scope: Mats): Frame {
+  private fun edgeFrame(frame: Frame, edge: Edge, scope: Mats, fraction: Double = GUIDE_EDGE_FRACTION): Frame {
     val keys = scope.own(MatOfKeyPoint())
     val descriptors = scope.mat()
     val selected = frame.keys.toArray().filterIndexed { index, key ->
       val x = key.pt.x / frame.image.cols()
       val y = key.pt.y / frame.image.rows()
       val inside = when (edge) {
-        Edge.TOP -> y <= 0.30
-        Edge.BOTTOM -> y >= 0.70
-        Edge.LEFT -> x <= 0.30
-        Edge.RIGHT -> x >= 0.70
+        Edge.TOP -> y <= fraction
+        Edge.BOTTOM -> y >= 1 - fraction
+        Edge.LEFT -> x <= fraction
+        Edge.RIGHT -> x >= 1 - fraction
       }
       if (inside) {
         val row = frame.descriptors.row(index)

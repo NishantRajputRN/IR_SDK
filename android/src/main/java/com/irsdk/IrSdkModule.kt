@@ -410,7 +410,7 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     referenceUri: String, imageUri: String, direction: String,
     minimumOverlap: Double, live: Boolean, promise: Promise
   ) {
-    panoramaExecutor.execute {
+    overlapExecutor.execute {
       try {
         val maxSize = if (live) 800 else 1200
         val overlap = ShelfPanorama.checkPair(referenceUri, direction, minimumOverlap, maxSize) { reference ->
@@ -462,8 +462,16 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
             android.util.Log.i(NAME, "Shelf panorama stitched with OpenPano")
             ShelfPanorama.Result(panorama, emptyList())
           } else {
-            ShelfPanorama.stitch(paths.size, minOverlapPercent.coerceIn(10.0, 70.0)) {
-              decodeOrientedBitmap(paths[it], 1200)
+            val minimumOverlap = minOverlapPercent.coerceIn(10.0, 70.0)
+            try {
+              ShelfPanorama.stitch(paths.size, minimumOverlap) {
+                decodeOrientedBitmap(paths[it], 1200)
+              }
+            } catch (_: ShelfPanorama.InsufficientOverlap) {
+              // Retry at the same feature scale used by live overlap validation.
+              ShelfPanorama.stitch(paths.size, minimumOverlap, maxSize = 800) {
+                decodeOrientedBitmap(paths[it], 800)
+              }
             }
           }
           val outputFile = File(reactApplicationContext.cacheDir, "ir-stitched-${UUID.randomUUID()}.jpg")
@@ -505,6 +513,7 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
   }
 
   companion object {
+    private val overlapExecutor = Executors.newSingleThreadExecutor()
     private val panoramaExecutor = Executors.newSingleThreadExecutor()
     const val NAME = NativeIrSdkSpec.NAME
   }

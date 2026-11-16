@@ -65,6 +65,24 @@ export async function fingerprintImage(image: Awaited<ReturnType<typeof loadImag
   return String.fromCharCode(...luminance);
 }
 
+// Use the luminance samples already decoded for duplicate detection.
+export function isSeverelyBlurry(fingerprint: string): boolean {
+  let sum = 0;
+  let sumSquares = 0;
+  for (let y = 1; y < SIZE - 1; y++) {
+    for (let x = 1; x < SIZE - 1; x++) {
+      const i = y * SIZE + x;
+      const laplacian = 4 * fingerprint.charCodeAt(i) -
+        fingerprint.charCodeAt(i - 1) - fingerprint.charCodeAt(i + 1) -
+        fingerprint.charCodeAt(i - SIZE) - fingerprint.charCodeAt(i + SIZE);
+      sum += laplacian;
+      sumSquares += laplacian * laplacian;
+    }
+  }
+  const count = (SIZE - 2) ** 2;
+  return sumSquares / count - (sum / count) ** 2 < 12;
+}
+
 function matchingArea(first: string, second: string, dx: number, dy: number): number {
   const right = Math.min(SIZE, SIZE - dx);
   const bottom = Math.min(SIZE, SIZE - dy);

@@ -48,6 +48,12 @@ export function ReviewScreen() {
     setZoom(zoomRef.current);
   }, [displayedUri, width, height]);
 
+  const stepPanoramaZoom = (step: number) => {
+    const scale = Math.max(1, Math.min(4, zoomRef.current.scale + step));
+    zoomRef.current = { scale, x: 0, y: 0 };
+    setZoom(zoomRef.current);
+  };
+
   const photoGestures = useMemo(() => {
     let pinched = false;
     let pinchDistance = 0;
@@ -64,6 +70,7 @@ export function ReviewScreen() {
       setZoom(zoomRef.current);
     };
     return PanResponder.create({
+      onStartShouldSetPanResponder: event => event.nativeEvent.touches.length >= 2,
       onMoveShouldSetPanResponder: (event, { dx, dy }) =>
         event.nativeEvent.touches.length >= 2 || zoomRef.current.scale > 1 ||
         (!showPanorama && photoCount > 1 && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)),
@@ -154,14 +161,6 @@ export function ReviewScreen() {
 
   return (
     <View style={[styles.page, { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
-      {showPanorama && (
-        <View style={styles.topBar}>
-          <Text style={styles.counter}>
-            Shelf panorama
-          </Text>
-        </View>
-      )}
-
       <View style={[styles.content, landscape && styles.landscapeContent]}>
       <View style={[styles.viewer, landscape && styles.landscapeViewer]}>
         <View
@@ -170,6 +169,7 @@ export function ReviewScreen() {
           {...photoGestures.panHandlers}
         >
         <Image
+          pointerEvents="none"
           source={displayedUri ? { uri: displayedUri } : undefined}
           style={[styles.image, {
             transform: [{ translateX: zoom.x }, { translateY: zoom.y }, { scale: zoom.scale }],
@@ -177,6 +177,33 @@ export function ReviewScreen() {
           resizeMode="contain"
         />
         </View>
+        {showPanorama && (
+          <View pointerEvents="none" style={styles.panoramaTitle}>
+            <Text style={styles.counter}>Shelf panorama</Text>
+          </View>
+        )}
+        {showPanorama && !!displayedUri && (
+          <View style={styles.panoramaZoomControls}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Zoom out"
+              disabled={zoom.scale <= 1}
+              onPress={() => stepPanoramaZoom(-0.5)}
+              style={styles.panoramaZoomButton}
+            >
+              <Text style={styles.panoramaZoomLabel}>−</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Zoom in"
+              disabled={zoom.scale >= 4}
+              onPress={() => stepPanoramaZoom(0.5)}
+              style={styles.panoramaZoomButton}
+            >
+              <Text style={styles.panoramaZoomLabel}>+</Text>
+            </Pressable>
+          </View>
+        )}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Close gallery"
@@ -221,7 +248,6 @@ export function ReviewScreen() {
       <View style={[
         styles.bottomPanel,
         landscape && styles.sidePanel,
-        landscape && !showPanorama && styles.compactSidePanel,
       ]}>
         <ScrollView
           horizontal={!landscape}
@@ -347,12 +373,14 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
   },
   page: { flex: 1, backgroundColor: '#101820' },
-  topBar: {
-    minHeight: 52,
-    paddingHorizontal: 18,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+  panoramaTitle: {
+    position: 'absolute',
+    top: 12,
+    alignSelf: 'center',
+    borderRadius: 12,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
   },
   closeButton: {
     position: 'absolute', top: 8, left: 8,
@@ -391,11 +419,10 @@ const styles = StyleSheet.create({
   landscapeContent: { flexDirection: 'row', paddingHorizontal: 8, paddingBottom: 8, gap: 4 },
   landscapeViewer: { marginHorizontal: 0 },
   sidePanel: {
-    width: 156, marginTop: 0, borderRadius: 12, flexDirection: 'column',
+    width: 66, paddingHorizontal: 4, marginTop: 0, borderRadius: 12, flexDirection: 'column',
     alignItems: 'stretch',
   },
-  compactSidePanel: { width: 74, paddingHorizontal: 8 },
-  thumbnailColumn: { alignItems: 'center', gap: 8 },
+  thumbnailColumn: { alignItems: 'center', gap: 3 },
   viewer: {
     flex: 1,
     backgroundColor: '#000',
@@ -403,6 +430,12 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     overflow: 'hidden',
   },
+  panoramaZoomControls: { position: 'absolute', right: 12, bottom: 12, flexDirection: 'row', gap: 8 },
+  panoramaZoomButton: {
+    width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.8)',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  panoramaZoomLabel: { color: '#fff', fontSize: 24 },
   image: { width: '100%', height: '100%' },
   bottomPanel: {
     minHeight: 76,
