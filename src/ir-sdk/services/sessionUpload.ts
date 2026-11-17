@@ -71,6 +71,8 @@ export type SessionUploadOptions = {
   metadata: string;
   app_version: string;
   user_id: string;
+  /** Username to send when confirming the upload. */
+  user_name?: string;
   store_id: string;
   project_id: string;
   app_id: string;
@@ -865,6 +867,9 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
           metadataValues.longitude ??
           metadataValues.Longitude
       );
+      const userName = [job.options.user_name, metadataValues.user_name, metadataValues.username]
+        .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        ?.trim();
       const confirmBody = {
         batch_id: batch.batch_id,
         facing_count: job.options.facing_count || '[]',
@@ -872,6 +877,7 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
         app_version: job.options.app_version,
         image_count: String(job.images.length),
         user_id: authSession?.appUserId || job.options.user_id,
+        ...(userName ? { user_name: userName } : {}),
         store_id: job.options.store_id,
         project_id: authSession?.projectId || job.options.project_id,
         app_id: job.options.app_id,

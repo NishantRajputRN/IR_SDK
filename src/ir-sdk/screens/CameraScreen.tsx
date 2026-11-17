@@ -143,8 +143,7 @@ export function CameraScreen() {
   const ghostGuideDirection = captureDirection ?? (recaptureGuideUri ? 'down' : undefined);
   const isProductFrontBackCapture =
     metadata.captureMode === 'product-front-back';
-  // The scanner already captured and tagged the barcode photo. Only one
-  // camera capture (the product facing) is required after the scanner step.
+  // The scanner supplies the barcode photo. Capture the facing and gramage next.
   const requiredImageCount = 1;
   const directionRequired = Boolean(
     !isProductFrontBackCapture && previousImageUri && !captureDirection
@@ -155,15 +154,18 @@ export function CameraScreen() {
   const hasBarcodeImage = capturedImages.some(
     (image) => image.imageRole === 'barcode'
   );
+  const hasGramagePhoto = capturedImages.some(image => image.imageRole === 'additional');
   const captureGuide = isProductFrontBackCapture
     ? !hasFacingImage
       ? 'Capture product facing image'
       : !hasBarcodeImage
         ? 'Capture product backside/barcode image'
-        : 'Capture additional product images or upload'
+        : hasGramagePhoto
+          ? 'Capture additional product images or upload'
+          : 'Capture the product weight or volume (gramage)'
     : '';
   const canUpload = isProductFrontBackCapture
-    ? hasBarcodeImage && hasFacingImage
+    ? hasBarcodeImage && hasFacingImage && hasGramagePhoto
     : capturedImages.length - resumedImageCount >= requiredImageCount;
   const ghostPercent = 40;
   const previewHeight = isLandscape ? height : Math.max(360, height - 227);
@@ -773,7 +775,9 @@ export function CameraScreen() {
         !canUpload
           ? isProductFrontBackCapture && !hasBarcodeImage
             ? 'Barcode photo is missing. Scan the product barcode again.'
-            : 'Capture the product facing image before uploading.'
+            : isProductFrontBackCapture && hasFacingImage
+              ? 'Capture the gramage photo before uploading.'
+              : 'Capture the product facing image before uploading.'
           : 'Upload handler is unavailable.'
       );
       return;
@@ -795,8 +799,9 @@ export function CameraScreen() {
     }
   };
 
+  const showTiltWarning = excessiveTilt && !wrongOrientation && !busy;
   const instruction =
-    (excessiveTilt && !wrongOrientation && !busy ? 'Phone tilted. Hold it upright to capture.' : undefined) ??
+    (showTiltWarning ? 'Phone tilted. Hold it upright to capture.' : undefined) ??
     error ??
     (busy ? 'Checking photo…' : undefined) ??
     (overlapReference && !wrongOrientation && !directionRequired
@@ -837,7 +842,16 @@ export function CameraScreen() {
         onPreviewStarted={() => {
           setCameraReady(true);
         }}
-        torchMode={canUseFlash && device.hasTorch && flash === 'on' ? 'on' : 'off'}
+        onPreviewStopped={() => setCameraReady(false)}
+        torchMode={cameraReady && canUseFlash && device.hasTorch ? flash : undefined}
+        onError={(cameraError) => {
+          const message = cameraError.message;
+          if (message.includes('Camera is not active') &&
+              (message.includes('TorchControl') || message.includes('setTorchMode'))) {
+            return;
+          }
+          console.warn('[IR SDK][Camera]', cameraError);
+        }}
         // Keep the complete scene visible in landscape to match Crop & Review.
         resizeMode={isLandscape ? 'contain' : 'cover'}
       />
@@ -970,9 +984,9 @@ export function CameraScreen() {
           </Pressable>
           <Pressable
             accessibilityLabel="Toggle flash"
-            disabled={!canUseFlash}
+            disabled={!cameraReady || !canUseFlash}
             onPress={toggleFlash}
-            style={[styles.landscapeFlash, !canUseFlash && styles.disabled]}
+            style={[styles.landscapeFlash, (!cameraReady || !canUseFlash) && styles.disabled]}
           >
             <Text style={styles.landscapeFlashIcon}>ϟ</Text>
             <Text style={styles.landscapeFlashMode}>
@@ -1104,9 +1118,9 @@ export function CameraScreen() {
         <View style={styles.portraitUndoSlot}>{undoButton}</View>
         <Pressable
           accessibilityLabel="Toggle flash"
-          disabled={!canUseFlash}
+          disabled={!cameraReady || !canUseFlash}
           onPress={toggleFlash}
-          style={[styles.headerAction, !canUseFlash && styles.disabled]}
+          style={[styles.headerAction, (!cameraReady || !canUseFlash) && styles.disabled]}
         >
           <Text style={styles.headerFlash}>ϟ</Text>
           <Text style={styles.headerFlashMode}>
@@ -1147,7 +1161,11 @@ export function CameraScreen() {
             {!!captureGuide && <Text style={styles.captureGuideText}>{captureGuide}</Text>}
           </View>
         )}
-        {!!instruction && (
+        {showTiltWarning ? (
+          <View pointerEvents="none" style={styles.centeredTiltWarning}>
+            <Text numberOfLines={2} style={styles.centeredTiltText}>{instruction}</Text>
+          </View>
+        ) : !!instruction && (
           <Text numberOfLines={2} style={styles.landscapeInstruction}>{instruction}</Text>
         )}
       </View>
@@ -1666,6 +1684,21 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
   },
   overlapBadgeText: { color: '#fff', fontSize: 12, fontWeight: '600' },
+  centeredTiltWarning: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  centeredTiltText: {
+    maxWidth: '80%',
+    color: '#fff',
+    backgroundColor: 'rgba(0,0,0,.62)',
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    fontSize: 14,
+    textAlign: 'center',
+  },
   landscapeInstruction: {
     position: 'absolute',
     alignSelf: 'center',
