@@ -381,23 +381,29 @@ export function IRSessionHost() {
       console.warn('[IR SDK][Session] Upload ignored: active session is unavailable');
       return;
     }
+    // The capture progress reflects Undo. The session ref tracks newly
+    // captured photos so resumed photos are not uploaded a second time.
+    const capturedUris = new Set(capturedImages.current.map(image => image.imageUri));
+    const imagesToUpload = captureProgress.images.filter(image => capturedUris.has(image.imageUri));
+    if (imagesToUpload.length === 0) return;
+
     console.info('[IR SDK][Session] Finishing capture session', {
       sessionId: session.id,
       competitorMode: Boolean(session.options.competitor_mode),
       existingGtin: competitorExistingGtin,
       gtin: competitorGtin,
-      imageCount: capturedImages.current.length,
+      imageCount: imagesToUpload.length,
     });
     if (session.options.skip_session_upload) {
       console.info('[IR SDK][Session] Returning captured images to host app', {
         sessionId: session.id,
-        imageCount: capturedImages.current.length,
+        imageCount: imagesToUpload.length,
         gtin: competitorGtin,
       });
       let localImageUrls: SessionImageUrls;
       try {
         localImageUrls = (await Promise.all(
-          capturedImages.current.map((image) =>
+          imagesToUpload.map((image) =>
             durableFiles.persist(image.imageUri)
           )
         )) as SessionImageUrls;
@@ -407,7 +413,7 @@ export function IRSessionHost() {
           '[IR SDK][Session] Could not make competitor images durable; returning captured URIs',
           error
         );
-        localImageUrls = capturedImages.current.map(
+        localImageUrls = imagesToUpload.map(
           (image) => image.imageUri
         ) as SessionImageUrls;
       }
@@ -418,7 +424,7 @@ export function IRSessionHost() {
       }
       if (session.options.competitor_mode) {
         localImageUrls.gtin = competitorGtin;
-        localImageUrls.capturedAt = capturedImages.current.find(
+        localImageUrls.capturedAt = imagesToUpload.find(
           (image) => image.imageRole === 'facing'
         )?.captureMetadata?.appTimestamp;
         localImageUrls.existingGtin = competitorExistingGtin;
@@ -430,13 +436,13 @@ export function IRSessionHost() {
     }
     if (session.options.competitor_mode) {
       const result = await uploadCompetitorImages(
-        capturedImages.current,
+        imagesToUpload,
         { ...session.options, competitor_existing_gtin: competitorExistingGtin },
         competitorGtin
       );
       console.info('[IR SDK][Session] Competitor upload result', {
         gtin: competitorGtin,
-        imageCount: capturedImages.current.length,
+        imageCount: imagesToUpload.length,
         queued: result.queued,
         uploadStatus: result.uploadStatus,
       });
@@ -444,7 +450,7 @@ export function IRSessionHost() {
       return;
     }
     const uploadedImageUrls = await uploadSessionImages(
-      capturedImages.current,
+      imagesToUpload,
       session.options,
       captureProgress
     );

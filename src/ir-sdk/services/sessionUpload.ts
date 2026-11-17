@@ -260,6 +260,8 @@ type StoredSessionUpload = PendingSessionUpload & {
   batch?: UploadBatch;
   panoramaSourceUris?: string[];
   panoramaObjectKey?: string;
+  uploadedObjectKeys?: string[];
+  uploadConfirmed?: boolean;
 };
 
 let processingQueue: Promise<void> | undefined;
@@ -312,14 +314,20 @@ async function saveUploadedJobHistory(
   );
 }
 
-async function updateJob(updated: StoredSessionUpload) {
-  const jobs = await readQueue();
-  await saveQueue(jobs.map((job) => (job.id === updated.id ? updated : job)));
+let pendingQueueWrite = Promise.resolve();
+
+function changeQueue(update: (jobs: StoredSessionUpload[]) => StoredSessionUpload[]) {
+  const write = pendingQueueWrite.then(async () => saveQueue(update(await readQueue())));
+  pendingQueueWrite = write.catch(() => {});
+  return write;
 }
 
-async function removeJob(id: string) {
-  const jobs = await readQueue();
-  await saveQueue(jobs.filter((job) => job.id !== id));
+function updateJob(updated: StoredSessionUpload) {
+  return changeQueue(jobs => jobs.map(job => job.id === updated.id ? updated : job));
+}
+
+function removeJob(id: string) {
+  return changeQueue(jobs => jobs.filter(job => job.id !== id));
 }
 
 async function parseJsonResponse<T>(response: Response, operation: string) {
@@ -437,6 +445,13 @@ async function removeCompetitorJob(id: string) {
   );
 }
 
+async function ensureUploadExif(uri: string): Promise<void> {
+  const tag = await IrSdk.ensureExifOrientation(uri, 'preserve', 0, 0);
+  if (!Number.isInteger(tag) || tag < 1 || tag > 8) {
+    throw new Error('Unable to verify JPEG EXIF orientation before upload.');
+  }
+}
+
 async function processCompetitorJob(
   job: StoredCompetitorUpload
 ): Promise<SessionImageUrls> {
@@ -444,6 +459,9 @@ async function processCompetitorJob(
   try {
     job.attempts += 1;
     job.lastError = undefined;
+    for (const uri of new Set(job.images.map(image => image.imageUri))) {
+      await ensureUploadExif(uri);
+    }
     const batchId = String(job.options.batch_id || '').trim();
     if (job.existingGtin) {
       let productDetails: SessionUploadImageStatus['productDetails'];
@@ -741,6 +759,7 @@ async function registerPanorama(sessionId: string, objectKey: string) {
 async function uploadPanorama(uris: string[], target: UploadTarget) {
   const { combinedImagePath } = await imageProcessing.stitchImages(uris, SHELF_PANORAMA_MIN_OVERLAP_PERCENT);
   try {
+    await ensureUploadExif(combinedImagePath);
     const image = await fetch(combinedImagePath);
     if (!image.ok) throw new Error('Unable to read the panorama image.');
     const response = await fetch(target.upload_url, {
@@ -761,9 +780,10 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
     job.lastError = undefined;
     await updateJob(job);
 
-    if (!job.panoramaObjectKey) {
+    if (!job.uploadConfirmed && !job.panoramaObjectKey) {
       let batch = job.batch;
-      if (!batch || Date.now() - batch.createdAt >= PRESIGNED_URL_MAX_AGE_MS) {
+      if (!batch || (Date.now() - batch.createdAt >= PRESIGNED_URL_MAX_AGE_MS &&
+          batch.uploads.some(target => !job.uploadedObjectKeys?.includes(target.object_key)))) {
         batch = await createBatch(job);
       }
 
@@ -795,30 +815,46 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
         }
       }
 
+      const uploadedKeys = new Set(job.uploadedObjectKeys);
+      const checkpointUpload = async (key: string) => {
+        uploadedKeys.add(key);
+        job.uploadedObjectKeys = [...uploadedKeys];
+        await updateJob(job);
+      };
       const captureTargets = batch.uploads.slice(0, job.images.length);
+      const uploadErrors: unknown[] = [];
       await mapWithConcurrency(
         captureTargets,
         IMAGE_IO_CONCURRENCY,
         async (target, index) => {
-          const image = job.images[index];
-          if (!image) throw new Error(`Local image ${index + 1} is missing.`);
+          if (uploadedKeys.has(target.object_key)) return;
+          try {
+            const image = job.images[index];
+            if (!image) throw new Error(`Local image ${index + 1} is missing.`);
 
-          const imageResponse = await fetch(image.imageUri);
-          if (!imageResponse.ok) {
-            throw new Error(`Unable to read local image ${index + 1}.`);
-          }
-          const uploadResponse = await fetch(target.upload_url, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'image/jpeg' },
-            body: await imageResponse.blob(),
-          });
-          if (!uploadResponse.ok) {
-            throw new Error(
-              `Uploading image ${index + 1} failed with HTTP ${uploadResponse.status}.`
-            );
+            await ensureUploadExif(image.imageUri);
+            const imageResponse = await fetch(image.imageUri);
+            if (!imageResponse.ok) {
+              throw new Error(`Unable to read local image ${index + 1}.`);
+            }
+            const uploadResponse = await fetch(target.upload_url, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'image/jpeg' },
+              body: await imageResponse.blob(),
+            });
+            if (!uploadResponse.ok) {
+              throw new Error(
+                `Uploading image ${index + 1} failed with HTTP ${uploadResponse.status}.`
+              );
+            }
+            await checkpointUpload(target.object_key);
+          } catch (error) {
+            uploadErrors.push(error);
           }
         }
       );
+
+      if (uploadErrors.length) throw uploadErrors[0];
 
       if (locationPromise) {
         const location = await locationPromise;
@@ -830,8 +866,9 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
       }
 
       const panoramaTarget = batch.uploads[job.images.length];
-      if (job.panoramaSourceUris && panoramaTarget) {
+      if (job.panoramaSourceUris && panoramaTarget && !uploadedKeys.has(panoramaTarget.object_key)) {
         await uploadPanorama(job.panoramaSourceUris, panoramaTarget);
+        await checkpointUpload(panoramaTarget.object_key);
       }
 
       const authSession = await getSDKAuthSession();
@@ -973,10 +1010,9 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
         );
       }
 
-      if (panoramaTarget) {
-        job.panoramaObjectKey = panoramaTarget.object_key;
-        await updateJob(job);
-      }
+      job.uploadConfirmed = true;
+      if (panoramaTarget) job.panoramaObjectKey = panoramaTarget.object_key;
+      await updateJob(job);
     }
     const batchId = job.batch!.batch_id;
     if (job.panoramaObjectKey) await registerPanorama(batchId, job.panoramaObjectKey);
@@ -999,7 +1035,9 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
 
 async function recordFailure(job: StoredSessionUpload, error: unknown) {
   job.lastError = error instanceof Error ? error.message : String(error);
-  if (/HTTP 403/.test(job.lastError)) job.batch = undefined;
+  if (/^Uploading (?:image \d+|panorama) failed with HTTP 403/.test(job.lastError)) {
+    job.batch = undefined;
+  }
   await updateJob(job);
 }
 
@@ -1043,7 +1081,7 @@ export async function uploadSessionImages(
     attempts: 0,
     createdAt: new Date().toISOString(),
   };
-  await saveQueue([...(await readQueue()), job]);
+  await changeQueue(jobs => [...jobs, job]);
 
   let batch: UploadBatch | undefined;
   if (!job.options.batch_id) {

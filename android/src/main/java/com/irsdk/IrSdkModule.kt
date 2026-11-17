@@ -97,6 +97,17 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
         ExifInterface.TAG_ORIENTATION,
         ExifInterface.ORIENTATION_UNDEFINED
       )
+      // Queued JPEGs may have no capture metadata. Preserve their display orientation.
+      if (orientation == "preserve") {
+        if (currentOrientation in ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270) {
+          promise.resolve(currentOrientation)
+        } else {
+          writeUprightExif(file)
+          promise.resolve(ExifInterface.ORIENTATION_NORMAL)
+        }
+        return
+      }
+
       val normalizedExpectedOrientation = orientation.lowercase()
       if (normalizedExpectedOrientation != "portrait" && normalizedExpectedOrientation != "landscape") {
         throw IllegalArgumentException("Unsupported capture orientation: $orientation")
@@ -325,6 +336,13 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  private fun writeUprightExif(file: File) {
+    ExifInterface(file.absolutePath).apply {
+      setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+      saveAttributes()
+    }
+  }
+
   override fun cropImage(
     uri: String,
     x: Double,
@@ -348,6 +366,7 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
       }
       if (cropped !== source) cropped.recycle()
       source.recycle()
+      writeUprightExif(output)
       promise.resolve("file://${output.absolutePath}")
     } catch (error: Exception) {
       promise.reject("E_IMAGE_CROP", error.message, error)
@@ -481,6 +500,7 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
                 "Could not save the shelf panorama."
               }
             }
+            writeUprightExif(outputFile)
           } catch (error: Exception) {
             outputFile.delete()
             throw error

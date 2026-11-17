@@ -54,3 +54,5 @@ export type {
   SkuCatalogItem,
   StitchResult,
 } from './ir-sdk';
+
+export { LearningModuleScreen, downloadLearningResults } from './ir-sdk/screens/LearningModuleScreen';

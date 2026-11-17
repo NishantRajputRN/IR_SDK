@@ -134,7 +134,8 @@ static NSDictionary *IRFindHorizontalOverlap(
     }
 
     BOOL pixelsAreLandscape = pixelWidth > pixelHeight;
-    NSInteger resolvedTag = [orientation isEqualToString:@"landscape"]
+    NSInteger resolvedTag = [orientation isEqualToString:@"preserve"] ? 1
+      : [orientation isEqualToString:@"landscape"]
       ? (pixelsAreLandscape ? 1 : 6)
       : (pixelsAreLandscape ? 8 : 1);
     CFRelease(source);
