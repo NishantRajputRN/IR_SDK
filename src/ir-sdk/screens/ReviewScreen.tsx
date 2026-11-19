@@ -1,6 +1,6 @@
+import { DeletePhotoDialog } from '../components/DeletePhotoDialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Modal,
   ActivityIndicator,
   Image,
   PanResponder,
@@ -287,61 +287,17 @@ export function ReviewScreen() {
           <Text accessibilityLiveRegion="polite" style={styles.snackbarText}>{message}</Text>
         </View>
       )}
-      <Modal
-        transparent
-        animationType="fade"
-        supportedOrientations={['portrait', 'landscape']}
+      <DeletePhotoDialog
         visible={showUndoDialog}
-        onRequestClose={() => setShowUndoDialog(false)}
-      >
-        <View style={styles.dialogBackdrop}>
-          <View accessibilityViewIsModal style={styles.dialogCard}>
-            <Text accessibilityRole="header" style={styles.dialogTitle}>Delete last photo?</Text>
-            <Text style={styles.dialogBody}>
-              This removes the most recently captured photo from this session.
-            </Text>
-            <View style={styles.dialogActions}>
-              <Pressable
-                accessibilityRole="button"
-                style={styles.cancelButton}
-                onPress={() => setShowUndoDialog(false)}
-              >
-                <Text style={styles.dialogButtonText}>Cancel</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" style={styles.deleteButton} onPress={deleteLastPhoto}>
-                <Text style={styles.dialogButtonText}>Delete photo</Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
+        photoUri={capturedImages[capturedImages.length - 1]?.imageUri}
+        onCancel={() => setShowUndoDialog(false)}
+        onDelete={deleteLastPhoto}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  dialogBackdrop: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-    backgroundColor: 'rgba(0,0,0,0.68)',
-  },
-  dialogCard: {
-    width: '100%',
-    maxWidth: 360,
-    padding: 20,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: '#354957',
-    backgroundColor: '#182531',
-  },
-  dialogTitle: { color: '#fff', fontSize: 20, fontWeight: '700' },
-  dialogBody: { color: '#c5d3de', fontSize: 14, lineHeight: 20, marginTop: 8 },
-  dialogActions: { flexDirection: 'row', gap: 10, marginTop: 20 },
-  cancelButton: { flex: 1, minHeight: 44, padding: 8, borderRadius: 10, backgroundColor: '#2b3d4c', justifyContent: 'center' },
-  deleteButton: { flex: 1, minHeight: 44, padding: 8, borderRadius: 10, backgroundColor: '#b83242', justifyContent: 'center' },
-  dialogButtonText: { color: '#fff', fontWeight: '700', textAlign: 'center' },
   panoramaShortcut: { left: undefined, right: 8 },
   panoramaBesideUndo: { right: 60 },
   panoramaIcon: {

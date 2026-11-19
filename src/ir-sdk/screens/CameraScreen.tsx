@@ -1,7 +1,7 @@
+import { DeletePhotoDialog } from '../components/DeletePhotoDialog';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   AppState,
   Platform,
   Animated,
@@ -82,10 +82,24 @@ export function CameraScreen() {
   useEffect(() => () => captureFlash.stopAnimation(), [captureFlash]);
   const [flash, setFlash] = useState<'off' | 'on'>('off');
   const [cameraReady, setCameraReady] = useState(false);
+  const cameraEvents = useRef<Array<{ time: string; event: string; details?: unknown }>>([]);
+  const recordCameraEvent = (event: string, details?: unknown) => {
+    cameraEvents.current = [...cameraEvents.current.slice(-29), {
+      time: new Date().toISOString(), event, details,
+    }];
+  };
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      recordCameraEvent('app-state', state);
+    });
+    return () => subscription.remove();
+  }, []);
+
   const [busy, setBusy] = useState(false);
   const activeCapture = useRef<number | null>(null);
   useEffect(() => () => { activeCapture.current = null; }, []);
   const [uploading, setUploading] = useState(false);
+  const [showUndoDialog, setShowUndoDialog] = useState(false);
   const [error, setError] = useState<string>();
   const [overlapRetake, setOverlapRetake] = useState(false);
   const [duplicateMatchPercent, setDuplicateMatchPercent] = useState<number | null>();
@@ -98,21 +112,45 @@ export function CameraScreen() {
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
   const device = devices.find((item) => item.position === 'back') ?? devices[0];
-  const targetResolution = useMemo(
-    () => device?.getSupportedResolutions('photo').reduce<{ width: number; height: number } | undefined>(
-      (largest, size) => !largest || size.width * size.height > largest.width * largest.height
-        ? size : largest,
+  const [cameraAttempt, setCameraAttempt] = useState(0);
+  const retryPending = useRef(false);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => {
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+  }, []);
+  const targetResolution = useMemo(() => {
+    const supported = device?.getSupportedResolutions('photo') ?? [];
+    const maximumArea = [12_000_000, 3_100_000, 1_000_000][cameraAttempt] ?? 1_000_000;
+    const standard = supported.filter(size => size.width * size.height <= maximumArea);
+    const candidates = standard.length ? standard : supported;
+    return candidates.reduce<{ width: number; height: number } | undefined>(
+      (selected, size) => {
+        if (!selected) return size;
+        const area = size.width * size.height;
+        const selectedArea = selected.width * selected.height;
+        return standard.length
+          ? area > selectedArea ? size : selected
+          : area < selectedArea ? size : selected;
+      },
       undefined
-    ),
-    [device]
-  );
+    );
+  }, [device, cameraAttempt]);
   const photoOutput = usePhotoOutput({
     targetResolution,
     containerFormat: 'jpeg',
     quality: 0.8,
-    qualityPrioritization: 'speed',
+    // Android speed mode enables an extra zero-shutter-lag stream.
+    qualityPrioritization: Platform.OS === 'android' ? 'balanced' : 'speed',
   });
   const outputs = useMemo(() => [photoOutput], [photoOutput]);
+  useEffect(() => {
+    setCameraReady(false);
+    recordCameraEvent('camera-configuration', {
+      cameraId: device?.id, cameraName: device?.name, permission: hasPermission,
+      targetResolution, cameraAttempt, implementationMode: 'compatible',
+      qualityPrioritization: Platform.OS === 'android' ? 'balanced' : 'speed',
+    });
+  }, [device?.id, hasPermission, targetResolution]);
 
   const deviceIsPortrait =
     deviceOrientation === OrientationType.PORTRAIT ||
@@ -740,7 +778,7 @@ export function CameraScreen() {
     ? JSON.stringify([capturedImages.length, overlapReference, ghostGuideDirection])
     : undefined;
   useEffect(() => {
-    if (!automaticCaptureKey || captureDisabled || overlapMatches !== true ||
+    if (showUndoDialog || !automaticCaptureKey || captureDisabled || overlapMatches !== true || !alignment.isMotionSteady ||
         duplicateMatchPercent !== undefined || activeCapture.current ||
         AppState.currentState !== 'active') return;
 
@@ -748,11 +786,13 @@ export function CameraScreen() {
     if (attempts.key !== automaticCaptureKey) {
       automaticCaptureAttempts.current = { key: automaticCaptureKey, count: 0 };
     }
-    if (automaticCaptureAttempts.current.count >= 3) return;
+    if (automaticCaptureAttempts.current.count >= 3 ||
+        Date.now() >= alignment.motionSteadyUntil.current) return;
 
     automaticCaptureAttempts.current.count += 1;
     void capture();
-  }, [automaticCaptureKey, captureDisabled, overlapMatches, duplicateMatchPercent, capture]);
+  }, [showUndoDialog, automaticCaptureKey, captureDisabled, overlapMatches, alignment.isMotionSteady,
+    alignment.motionSteadyUntil, duplicateMatchPercent, capture]);
 
   const closeCamera = () => {
     if (onClose) {
@@ -816,6 +856,7 @@ export function CameraScreen() {
   const cameraPreview =
     hasPermission && device ? (
       <Camera
+        key={`${device.id}-${cameraAttempt}`}
         ref={camera}
         style={[
           StyleSheet.absoluteFill,
@@ -840,16 +881,42 @@ export function CameraScreen() {
         outputs={outputs}
         isActive
         onPreviewStarted={() => {
+          recordCameraEvent('preview-started');
+          setError(undefined);
           setCameraReady(true);
         }}
-        onPreviewStopped={() => setCameraReady(false)}
+        onPreviewStopped={() => {
+          recordCameraEvent('preview-stopped');
+          setCameraReady(false);
+        }}
         torchMode={cameraReady && canUseFlash && device.hasTorch ? flash : undefined}
         onError={(cameraError) => {
+          recordCameraEvent('camera-error', {
+            message: cameraError.message,
+            code: 'code' in cameraError ? cameraError.code : undefined,
+            details: String(cameraError),
+            cause: 'cause' in cameraError ? String(cameraError.cause) : undefined,
+          });
           const message = cameraError.message;
           if (message.includes('Camera is not active') &&
               (message.includes('TorchControl') || message.includes('setTorchMode'))) {
             return;
           }
+          setCameraReady(false);
+          if (Platform.OS === 'android' &&
+              message.includes('stream configuration') && cameraAttempt < 2) {
+            if (!retryPending.current) {
+              retryPending.current = true;
+              recordCameraEvent('retry-lower-resolution', { nextAttempt: cameraAttempt + 1 });
+              setError('Restarting camera…');
+              retryTimer.current = setTimeout(() => {
+                setCameraAttempt(attempt => Math.min(attempt + 1, 2));
+                retryPending.current = false;
+              }, 500);
+            }
+            return;
+          }
+          setError('Camera could not start. Close the camera and open it again.');
           console.warn('[IR SDK][Camera]', cameraError);
         }}
         // Keep the complete scene visible in landscape to match Crop & Review.
@@ -907,10 +974,7 @@ export function CameraScreen() {
       ]}
       onPress={() => {
         if (activeCapture.current || uploading) return;
-        Alert.alert('Delete last photo?', 'This removes the most recently captured photo from this session.', [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Delete photo', style: 'destructive', onPress: undoLastCapture },
-        ]);
+        setShowUndoDialog(true);
       }}
     >
       <View pointerEvents="none" style={[styles.undoIcon, !isLandscape && styles.portraitUndoIcon]}>
@@ -918,6 +982,18 @@ export function CameraScreen() {
         <View style={styles.undoArrowhead} />
       </View>
     </Pressable>
+  );
+
+  const deletePhotoDialog = (
+    <DeletePhotoDialog
+      visible={showUndoDialog}
+      photoUri={capturedImages[capturedImages.length - 1]?.imageUri}
+      onCancel={() => setShowUndoDialog(false)}
+      onDelete={() => {
+        setShowUndoDialog(false);
+        if (!activeCapture.current && !uploading) undoLastCapture?.();
+      }}
+    />
   );
 
   if (isLandscape) {
@@ -1108,6 +1184,7 @@ export function CameraScreen() {
           </View>
         )}
         {duplicatePhotoPopup}
+        {deletePhotoDialog}
       </View>
     );
   }
@@ -1161,12 +1238,10 @@ export function CameraScreen() {
             {!!captureGuide && <Text style={styles.captureGuideText}>{captureGuide}</Text>}
           </View>
         )}
-        {showTiltWarning ? (
+        {!!instruction && (
           <View pointerEvents="none" style={styles.centeredTiltWarning}>
             <Text numberOfLines={2} style={styles.centeredTiltText}>{instruction}</Text>
           </View>
-        ) : !!instruction && (
-          <Text numberOfLines={2} style={styles.landscapeInstruction}>{instruction}</Text>
         )}
       </View>
       <View
@@ -1264,6 +1339,7 @@ export function CameraScreen() {
         </View>
       )}
       {duplicatePhotoPopup}
+      {deletePhotoDialog}
     </View>
   );
 }
