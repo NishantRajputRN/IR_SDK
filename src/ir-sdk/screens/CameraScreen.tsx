@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DeletePhotoDialog } from '../components/DeletePhotoDialog';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -112,6 +113,25 @@ export function CameraScreen() {
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
   const device = devices.find((item) => item.position === 'back') ?? devices[0];
+  const compatibilityKey = device
+    ? `ir-sdk-camera-balanced:${Platform.OS}:${Platform.Version}:${device.id}`
+    : undefined;
+  const [loadedCompatibilityKey, setLoadedCompatibilityKey] = useState<string>();
+  const [balancedFallback, setBalancedFallback] = useState(false);
+  useEffect(() => {
+    if (!compatibilityKey) return;
+    let cancelled = false;
+    void AsyncStorage.getItem(compatibilityKey).then(value => {
+      if (!cancelled) setBalancedFallback(value === 'true');
+    }).catch(() => {
+      if (!cancelled) setBalancedFallback(false);
+    }).finally(() => {
+      if (!cancelled) setLoadedCompatibilityKey(compatibilityKey);
+    });
+    return () => { cancelled = true; };
+  }, [compatibilityKey]);
+  const qualityPrioritization = device?.supportsSpeedQualityPrioritization && !balancedFallback
+    ? 'speed' : 'balanced';
   const [cameraAttempt, setCameraAttempt] = useState(0);
   const retryPending = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -139,8 +159,7 @@ export function CameraScreen() {
     targetResolution,
     containerFormat: 'jpeg',
     quality: 0.8,
-    // Android speed mode enables an extra zero-shutter-lag stream.
-    qualityPrioritization: Platform.OS === 'android' ? 'balanced' : 'speed',
+    qualityPrioritization,
   });
   const outputs = useMemo(() => [photoOutput], [photoOutput]);
   useEffect(() => {
@@ -148,9 +167,9 @@ export function CameraScreen() {
     recordCameraEvent('camera-configuration', {
       cameraId: device?.id, cameraName: device?.name, permission: hasPermission,
       targetResolution, cameraAttempt, implementationMode: 'compatible',
-      qualityPrioritization: Platform.OS === 'android' ? 'balanced' : 'speed',
+      qualityPrioritization,
     });
-  }, [device?.id, hasPermission, targetResolution]);
+  }, [device?.id, hasPermission, targetResolution, qualityPrioritization]);
 
   const deviceIsPortrait =
     deviceOrientation === OrientationType.PORTRAIT ||
@@ -854,9 +873,9 @@ export function CameraScreen() {
       : undefined);
 
   const cameraPreview =
-    hasPermission && device ? (
+    hasPermission && device && loadedCompatibilityKey === compatibilityKey ? (
       <Camera
-        key={`${device.id}-${cameraAttempt}`}
+        key={`${device.id}-${cameraAttempt}-${qualityPrioritization}`}
         ref={camera}
         style={[
           StyleSheet.absoluteFill,
@@ -903,6 +922,24 @@ export function CameraScreen() {
             return;
           }
           setCameraReady(false);
+          if (Platform.OS === 'android' && message.includes('stream configuration') &&
+              qualityPrioritization === 'speed') {
+            if (!retryPending.current) {
+              retryPending.current = true;
+              recordCameraEvent('retry-balanced-capture');
+              setError('Restarting camera…');
+              if (compatibilityKey) {
+                void AsyncStorage.setItem(compatibilityKey, 'true').catch(storageError =>
+                  console.warn('[IR SDK][Camera] Could not save compatibility mode', storageError)
+                );
+              }
+              retryTimer.current = setTimeout(() => {
+                setBalancedFallback(true);
+                retryPending.current = false;
+              }, 500);
+            }
+            return;
+          }
           if (Platform.OS === 'android' &&
               message.includes('stream configuration') && cameraAttempt < 2) {
             if (!retryPending.current) {

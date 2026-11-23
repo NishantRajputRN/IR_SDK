@@ -27,6 +27,7 @@ export function BarcodeScannerScreen({
   gtinListUrl,
   gtinProjectId,
   capturedGtins = [],
+  allowManualEntry = true,
 }: {
   onScanned: (
     gtin: string,
@@ -37,6 +38,7 @@ export function BarcodeScannerScreen({
   gtinListUrl?: string;
   gtinProjectId?: string;
   capturedGtins?: string[];
+  allowManualEntry?: boolean;
 }) {
   const device = useCameraDevice('back');
   const photoOutput = usePhotoOutput();
@@ -126,6 +128,13 @@ export function BarcodeScannerScreen({
   };
 
   const editScannedBarcode = () => {
+    if (!allowManualEntry) {
+      setPendingGtin('');
+      setPendingBarcodeImageUri('');
+      setScanError('');
+      handled.current = false;
+      return;
+    }
     setManualGtin(pendingGtin);
     setPendingGtin('');
     setManualEntryVisible(true);
@@ -344,7 +353,7 @@ export function BarcodeScannerScreen({
           </View>
         </View>
       )}
-      {manualEntryVisible && (
+      {allowManualEntry && manualEntryVisible && (
         <View style={styles.validationOverlay}>
           <View style={styles.duplicateCard}>
             <Text style={styles.duplicateTitle}>Enter barcode number</Text>

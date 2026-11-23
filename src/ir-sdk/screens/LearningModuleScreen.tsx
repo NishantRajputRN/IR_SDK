@@ -14,8 +14,10 @@ type LearningImage = {
   status?: string;
 };
 
+const LEARNING_API_BASE_URL = 'http://shelfassure.api.parinaam.in';
+
 export async function downloadLearningResults(signal?: AbortSignal): Promise<LearningImage[]> {
-  const response = await fetch('https://shelfassure.parinaam.in/result/v1/getDeduplicateJson', {
+  const response = await fetch(`${LEARNING_API_BASE_URL}/result/v1/getDeduplicateJson`, {
     method: 'POST',
     signal,
   });
@@ -33,7 +35,7 @@ export async function downloadLearningResults(signal?: AbortSignal): Promise<Lea
 function ShelfImage({ item }: { item: LearningImage }) {
   const [imageState, setImageState] = useState<'loading' | 'loaded' | 'failed'>('loading');
   const uri = item.image_url ??
-    `https://${item.bucket}.s3.amazonaws.com/${item.image_name.split('/').map(encodeURIComponent).join('/')}`;
+    `https://shelfassure.parinaam.in/api/uploads/files/${encodeURIComponent(item.bucket || 'cpmindia')}/${item.image_name.split('/').map(encodeURIComponent).join('/')}`;
   const boxes = Array.isArray(item.boxes) ? item.boxes : [];
   const { image_width: width, image_height: height } = item;
   return (
