@@ -1,3 +1,4 @@
+import { sdkFetch } from './sdkFetch';
 const SKU_COUNT_REPORT_URL =
   'https://shelfassure.parinaam.in/result/v1/getskuNameCountReport';
 
@@ -33,7 +34,7 @@ async function fetchSkuCountReport(
     url: SKU_COUNT_REPORT_URL,
     session_id: sessionId,
   });
-  const response = await fetch(SKU_COUNT_REPORT_URL, {
+  const response = await sdkFetch(SKU_COUNT_REPORT_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: `session_id=${encodeURIComponent(sessionId)}`,

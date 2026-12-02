@@ -1,3 +1,4 @@
+import { sdkFetch } from './sdkFetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { AuditMetadata, CropRect } from '../types/audit';
 
@@ -42,7 +43,7 @@ export const uploadQueue = {
       JSON.stringify({ ...job.metadata, crop: job.crop })
     );
     onProgress(0.1);
-    const response = await fetch(endpoint, { method: 'POST', body });
+    const response = await sdkFetch(endpoint, { method: 'POST', body });
     onProgress(1);
     if (!response.ok) {
       throw new Error(`Upload failed (${response.status})`);

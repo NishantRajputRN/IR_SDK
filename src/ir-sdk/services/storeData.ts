@@ -1,3 +1,4 @@
+import { sdkFetch } from './sdkFetch';
 import { getSDKAccessToken, getSDKAuthSession } from './auth';
 
 export type StoreDataPayload = {
@@ -65,7 +66,7 @@ export async function saveStoreData(
 
   let response: Response;
   try {
-    response = await fetch(requestUrl, {
+    response = await sdkFetch(requestUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

@@ -117,7 +117,12 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
         throw IllegalArgumentException("Unable to read captured image dimensions")
       }
 
-      val pixelsAreLandscape = width > height
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(path, bounds)
+      require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+        "Unable to read captured JPEG dimensions"
+      }
+      val pixelsAreLandscape = bounds.outWidth > bounds.outHeight
       val currentTagIsValid = currentOrientation in
         ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270
       val currentTagSwapsDimensions = currentOrientation in
@@ -137,12 +142,14 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
         }
       }
 
-      // Write the tag, including ORIENTATION_NORMAL (1), when it's missing or
-      // incorrect. Avoid rewriting the whole JPEG when the camera already
-      // provided the correct tag; this keeps repeated capture latency lower.
-      if (!currentTagIsValid || currentOrientation != resolvedOrientation) {
-        exif.setAttribute(ExifInterface.TAG_ORIENTATION, resolvedOrientation.toString())
-        exif.saveAttributes()
+      // Persist an explicit tag even when the vendor reports a default value.
+      exif.setAttribute(ExifInterface.TAG_ORIENTATION, resolvedOrientation.toString())
+      exif.saveAttributes()
+      val verifiedOrientation = ExifInterface(path).getAttributeInt(
+        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED
+      )
+      check(verifiedOrientation == resolvedOrientation) {
+        "Could not verify saved JPEG EXIF orientation"
       }
       promise.resolve(resolvedOrientation)
     } catch (error: Exception) {

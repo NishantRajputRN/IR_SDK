@@ -1,3 +1,4 @@
+import { sdkFetch } from './sdkFetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import QuickCrypto from 'react-native-quick-crypto';
 
@@ -100,7 +101,7 @@ export async function submitReviewDraft(round: ReviewRound, flagId?: string): Pr
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
     try {
-      const response = await fetch('https://shelfassure.parinaam.in/bpi/v1/submitReviewAnswers', {
+      const response = await sdkFetch('https://shelfassure.parinaam.in/bpi/v1/submitReviewAnswers', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload), signal: controller.signal,
       });
@@ -141,7 +142,7 @@ export async function submitReviewDraft(round: ReviewRound, flagId?: string): Pr
 export async function downloadReviewRounds(user: string, signal?: AbortSignal): Promise<ReviewRound[]> {
   const cache = await AsyncStorage.getItem(key(user));
   try {
-    const response = await fetch('https://shelfassure.parinaam.in/bpi/v1/getReviewRounds?user_id=' +
+    const response = await sdkFetch('https://shelfassure.parinaam.in/bpi/v1/getReviewRounds?user_id=' +
       encodeURIComponent(user) + '&status=pending', { method: 'POST', signal });
     if (!response.ok) throw new Error('Review download failed (' + response.status + ')');
     const body = await response.json();

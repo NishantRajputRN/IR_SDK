@@ -1,3 +1,4 @@
+import { sdkFetch } from '../services/sdkFetch';
 import React, { useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -17,7 +18,7 @@ type LearningImage = {
 const LEARNING_API_BASE_URL = 'http://shelfassure.api.parinaam.in';
 
 export async function downloadLearningResults(signal?: AbortSignal): Promise<LearningImage[]> {
-  const response = await fetch(`${LEARNING_API_BASE_URL}/result/v1/getDeduplicateJson`, {
+  const response = await sdkFetch(`${LEARNING_API_BASE_URL}/result/v1/getDeduplicateJson`, {
     method: 'POST',
     signal,
   });

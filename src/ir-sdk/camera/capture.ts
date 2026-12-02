@@ -41,16 +41,8 @@ export function ensureCapturedPhotoExifOrientation(
   const update = nativeModule
     .ensureExifOrientation(imageUri, expectedOrientation, width, height)
     .then((tag) => {
-      const swapsDimensions = tag >= 5 && tag <= 8;
-      const displayedWidth = swapsDimensions ? height : width;
-      const displayedHeight = swapsDimensions ? width : height;
-      const isLandscape = displayedWidth > displayedHeight;
-      const orientationMatches =
-        expectedOrientation === 'landscape' ? isLandscape : !isLandscape;
-      if (!Number.isInteger(tag) || tag < 1 || tag > 8 || !orientationMatches) {
-        throw new Error(
-          `Captured image orientation does not match ${expectedOrientation}. Please retake the image.`
-        );
+      if (!Number.isInteger(tag) || tag < 1 || tag > 8) {
+        throw new Error('Could not verify the captured photo EXIF orientation. Please retake.');
       }
       console.info('[IR SDK][Camera] EXIF orientation saved', {
         expectedOrientation,
@@ -81,11 +73,14 @@ export async function captureShelfPhoto(
   const captureStartedAt = Date.now();
   const photo = await photoOutput.capturePhotoToFile({
     flashMode: flash,
-    enableShutterSound: true,
+    enableShutterSound: false,
     enableDistortionCorrection: false,
   }, callbacks);
   const photoCaptureMs = Date.now() - captureStartedAt;
   const imageUri = `file://${photo.filePath}`;
+  await ensureCapturedPhotoExifOrientation(
+    imageUri, expectedOrientation, photo.width, photo.height
+  );
   console.info('[IR SDK][Camera] Capture performance', {
     photoCaptureMs,
     totalMs: photoCaptureMs,

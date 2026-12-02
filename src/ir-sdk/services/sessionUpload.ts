@@ -1,3 +1,4 @@
+import { sdkFetch } from './sdkFetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { AuditResult, CaptureProgress } from '../context/AuditContext';
 import type { CaptureOrientation } from '../types/audit';
@@ -553,7 +554,7 @@ async function processCompetitorJob(
         })),
         attempt: job.attempts,
       }, null, 2));
-      const response = await fetch(COMPETITOR_IMAGES_URL, { method: 'POST', body: formData });
+      const response = await sdkFetch(COMPETITOR_IMAGES_URL, { method: 'POST', body: formData });
       const responseBody = await response.text();
       console.info('[IR SDK][Competitor Images] addSkuImagesOrGtin response', {
         url: COMPETITOR_IMAGES_URL,
@@ -702,7 +703,7 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   if (!authSession) throw new Error('IR SDK is not initialized.');
   const accessToken = await getSDKAccessToken();
   const imageCount = job.images.length + (job.panoramaSourceUris ? 1 : 0);
-  const response = await fetch(
+  const response = await sdkFetch(
     `${authSession.apiBaseUrl}/uploads/StartUpload`,
     {
       method: 'POST',
@@ -746,7 +747,7 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
 async function registerPanorama(sessionId: string, objectKey: string) {
   const body = { session_id: sessionId, panorama_image_url: objectKey };
   console.info('[IR SDK][Panorama] POST', PANORAMA_IMAGE_URL, body);
-  const response = await fetch(PANORAMA_IMAGE_URL, {
+  const response = await sdkFetch(PANORAMA_IMAGE_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -760,9 +761,9 @@ async function uploadPanorama(uris: string[], target: UploadTarget) {
   const { combinedImagePath } = await imageProcessing.stitchImages(uris, SHELF_PANORAMA_MIN_OVERLAP_PERCENT);
   try {
     await ensureUploadExif(combinedImagePath);
-    const image = await fetch(combinedImagePath);
+    const image = await sdkFetch(combinedImagePath);
     if (!image.ok) throw new Error('Unable to read the panorama image.');
-    const response = await fetch(target.upload_url, {
+    const response = await sdkFetch(target.upload_url, {
       method: 'PUT',
       headers: { 'Content-Type': 'image/jpeg' },
       body: await image.blob(),
@@ -833,11 +834,11 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
             if (!image) throw new Error(`Local image ${index + 1} is missing.`);
 
             await ensureUploadExif(image.imageUri);
-            const imageResponse = await fetch(image.imageUri);
+            const imageResponse = await sdkFetch(image.imageUri);
             if (!imageResponse.ok) {
               throw new Error(`Unable to read local image ${index + 1}.`);
             }
-            const uploadResponse = await fetch(target.upload_url, {
+            const uploadResponse = await sdkFetch(target.upload_url, {
               method: 'PUT',
               headers: { 'Content-Type': 'image/jpeg' },
               body: await imageResponse.blob(),
@@ -982,7 +983,7 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
       }
       let confirmResponse: Response;
       try {
-        confirmResponse = await fetch(confirmUrl, {
+        confirmResponse = await sdkFetch(confirmUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

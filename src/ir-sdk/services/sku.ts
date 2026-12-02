@@ -1,3 +1,4 @@
+import { sdkFetch } from './sdkFetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { durableFiles } from '../native/DurableFiles';
 
@@ -77,7 +78,7 @@ const authHeaders = (authorizationToken?: string) => {
 };
 
 async function getShelfAssureToken(apiBaseUrl?: string) {
-  const response = await fetch(
+  const response = await sdkFetch(
     `${normalizeBaseUrl(apiBaseUrl)}/selectProjectAndGetToken`,
     {
       method: 'POST',
@@ -148,7 +149,7 @@ export async function getAllSkus(
     const authorizationToken =
       options.authorizationToken ||
       (await getShelfAssureToken(options.apiBaseUrl));
-    const response = await fetch(
+    const response = await sdkFetch(
       `${normalizeBaseUrl(options.apiBaseUrl)}/getAllSkus`,
       {
         method: 'POST',
@@ -252,7 +253,7 @@ async function submitSkuRegistration(
   const authorizationToken =
     options.authorizationToken ||
     (await getShelfAssureToken(options.apiBaseUrl));
-  const response = await fetch(
+  const response = await sdkFetch(
     `${normalizeBaseUrl(options.apiBaseUrl)}/registerSku`,
     {
       method: 'POST',

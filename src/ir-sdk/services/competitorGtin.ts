@@ -1,3 +1,4 @@
+import { sdkFetch } from './sdkFetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const COMPETITOR_GTIN_CACHE_KEY = '@ir-sdk/competitor-gtin-list-v1';
@@ -62,7 +63,7 @@ export async function downloadCompetitorGtinList(
     method: 'POST',
     projectId,
   });
-  const response = await fetch(requestUrl, {
+  const response = await sdkFetch(requestUrl, {
     method: 'POST',
     headers: {
       'Accept': 'application/json',

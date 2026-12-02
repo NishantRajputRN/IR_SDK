@@ -6,6 +6,7 @@ export type SDKAuthConfig = {
   apiKey: string;
   appUserId: string;
   apiBaseUrl: string;
+  dbName?: string;
 };
 
 export type SDKAuthSession = {
@@ -15,6 +16,7 @@ export type SDKAuthSession = {
   appUserId: string;
   expiresAt: number;
   apiBaseUrl: string;
+  dbName?: string;
 };
 
 type AuthResponse = {
@@ -53,7 +55,7 @@ async function parseAuthResponse(response: Response) {
   return body;
 }
 
-async function storeResponse(response: AuthResponse, apiBaseUrl: string) {
+async function storeResponse(response: AuthResponse, apiBaseUrl: string, dbName?: string) {
   const session: SDKAuthSession = {
     accessToken: response.data.access_token,
     refreshToken: response.data.refresh_token,
@@ -61,6 +63,7 @@ async function storeResponse(response: AuthResponse, apiBaseUrl: string) {
     appUserId: String(response.data.app_user_id),
     expiresAt: Date.now() + Number(response.data.expires_in) * 1000,
     apiBaseUrl,
+    dbName,
   };
   currentSession = session;
   await AsyncStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
@@ -79,10 +82,11 @@ export async function initializeSDKAuth(config: SDKAuthConfig) {
 
   const response = await fetch(`${apiBaseUrl}/sdk/init`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
+    headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey,
+      ...(config.dbName ? { 'x-database-name': config.dbName } : {}) },
     body: JSON.stringify({ app_user_id: appUserId }),
   });
-  return storeResponse(await parseAuthResponse(response), apiBaseUrl);
+  return storeResponse(await parseAuthResponse(response), apiBaseUrl, config.dbName);
 }
 
 export async function getSDKAuthSession() {
@@ -100,11 +104,12 @@ export async function getSDKAccessToken() {
 
   const response = await fetch(`${session.apiBaseUrl}/sdk/refresh`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json',
+      ...(session.dbName ? { 'x-database-name': session.dbName } : {}) },
     body: JSON.stringify({ refresh_token: session.refreshToken }),
   });
   return (
-    await storeResponse(await parseAuthResponse(response), session.apiBaseUrl)
+    await storeResponse(await parseAuthResponse(response), session.apiBaseUrl, session.dbName)
   ).accessToken;
 }
 
