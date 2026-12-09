@@ -83,6 +83,7 @@ export function CameraScreen() {
   useEffect(() => () => captureFlash.stopAnimation(), [captureFlash]);
   const [flash, setFlash] = useState<'off' | 'on'>('off');
   const [cameraReady, setCameraReady] = useState(false);
+  const [livePreviewResolution, setLivePreviewResolution] = useState<{ width: number; height: number }>();
   const cameraEvents = useRef<Array<{ time: string; event: string; details?: unknown }>>([]);
   const recordCameraEvent = (event: string, details?: unknown) => {
     cameraEvents.current = [...cameraEvents.current.slice(-29), {
@@ -164,6 +165,7 @@ export function CameraScreen() {
   const outputs = useMemo(() => [photoOutput], [photoOutput]);
   useEffect(() => {
     setCameraReady(false);
+    setLivePreviewResolution(undefined);
     recordCameraEvent('camera-configuration', {
       cameraId: device?.id, cameraName: device?.name, permission: hasPermission,
       targetResolution, cameraAttempt, implementationMode: 'compatible',
@@ -225,7 +227,11 @@ export function CameraScreen() {
     ? hasBarcodeImage && hasFacingImage && hasGramagePhoto
     : capturedImages.length - resumedImageCount >= requiredImageCount;
   const ghostPercent = 40;
-  const previewHeight = isLandscape ? height : Math.max(360, height - 227);
+  const portraitPreviewWidth = cameraViewport?.landscape === false
+    ? cameraViewport.width : width;
+  const previewHeight = isLandscape ? height
+    : cameraViewport?.landscape === false
+      ? cameraViewport.height : Math.max(360, height - 227);
   const landscapeControlsWidth = 76;
   const landscapeControlsRight = 20 + insets.right;
   // Let the preview tuck underneath the control rail to reduce the
@@ -244,7 +250,7 @@ export function CameraScreen() {
   );
   // This camera enables photo only. Its native preview follows the photo
   // aspect ratio, so use that same ratio to exclude the black side bars.
-  const previewResolution = photoOutput.currentResolution ?? targetResolution;
+  const previewResolution = livePreviewResolution ?? photoOutput.currentResolution ?? targetResolution;
   const formatWidth = previewResolution?.width ?? width;
   const formatHeight = previewResolution?.height ?? height;
   const landscapePreviewAspect =
@@ -353,10 +359,10 @@ export function CameraScreen() {
               height: landscapeTopGhostHeight,
             }
       : direction === 'left'
-        ? { left: 0, top: 0, width, height: previewHeight }
+        ? { left: 0, top: 0, width: portraitPreviewWidth, height: previewHeight }
         : direction === 'right'
-          ? { right: 0, top: 0, width, height: previewHeight }
-          : { left: 0, bottom: 0, width, height: previewHeight };
+          ? { right: 0, top: 0, width: portraitPreviewWidth, height: previewHeight }
+          : { left: 0, bottom: 0, width: portraitPreviewWidth, height: previewHeight };
     const ghostBoundaryStyle =
       direction === 'left'
         ? styles.overlapGuideBoundaryLeft
@@ -371,7 +377,9 @@ export function CameraScreen() {
       >
         <Image
           source={{ uri: imageUri }}
-          resizeMode="stretch"
+          // Match the camera's centered crop without distorting the captured photo.
+          // Preview streams can have a different aspect ratio on different devices.
+          resizeMode="cover"
           style={[styles.overlapGuideImage, ghostImageStyle]}
         />
         <View style={ghostBoundaryStyle} />
@@ -884,22 +892,22 @@ export function CameraScreen() {
         device={device}
         implementationMode="compatible"
         onLayout={({ nativeEvent: { layout } }) => {
-          if (!isLandscape) return;
           setCameraViewport((current) =>
-            current?.landscape &&
+            current?.landscape === isLandscape &&
             current.width === layout.width &&
             current.height === layout.height
               ? current
               : {
                   width: layout.width,
                   height: layout.height,
-                  landscape: true,
+                  landscape: isLandscape,
                 }
           );
         }}
         outputs={outputs}
         isActive
         onPreviewStarted={() => {
+          setLivePreviewResolution(camera.current?.previewResolution);
           recordCameraEvent('preview-started');
           setError(undefined);
           setCameraReady(true);

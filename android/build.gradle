@@ -38,10 +38,12 @@ android {
 
   ndkVersion rootProject.ext.has('ndkVersion') ? rootProject.ext.ndkVersion : '27.1.12297006'
 
-  externalNativeBuild {
-    cmake {
-      path 'src/main/cpp/CMakeLists.txt'
-      version '3.22.1'
+  if (!rootProject.findProperty('irOpenCvOnDemand')?.toString()?.toBoolean()) {
+    externalNativeBuild {
+      cmake {
+        path 'src/main/cpp/CMakeLists.txt'
+        version '3.22.1'
+      }
     }
   }
 

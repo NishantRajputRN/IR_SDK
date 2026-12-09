@@ -2,7 +2,7 @@ import { sdkFetch } from './sdkFetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { AuditResult, CaptureProgress } from '../context/AuditContext';
 import type { CaptureOrientation } from '../types/audit';
-import { Platform } from 'react-native';
+import { AppState, NativeModules, PermissionsAndroid, Platform } from 'react-native';
 import { imageProcessing, SHELF_PANORAMA_MIN_OVERLAP_PERCENT } from '../native/ImageProcessing';
 import IrSdk from '../../NativeIrSdk';
 import { durableFiles } from '../native/DurableFiles';
@@ -774,9 +774,24 @@ async function uploadPanorama(uris: string[], target: UploadTarget) {
   }
 }
 
-async function processJob(job: StoredSessionUpload): Promise<string[]> {
+async function processJob(job: StoredSessionUpload, showNotification = false): Promise<string[]> {
   activeJobIds.add(job.id);
+  const uploadService = showNotification && Platform.OS === 'android'
+    ? NativeModules.OpenDevOptions
+    : undefined;
+  let serviceStarted = false;
+  let completed = false;
   try {
+    if (uploadService?.beginShelfUpload && AppState.currentState === 'active') {
+      try {
+        await uploadService.beginShelfUpload(
+          job.id, job.images.length + (job.panoramaSourceUris ? 1 : 0)
+        );
+        serviceStarted = true;
+      } catch (error) {
+        console.warn('[IR SDK][Session] Could not start upload notification', error);
+      }
+    }
     job.attempts += 1;
     job.lastError = undefined;
     await updateJob(job);
@@ -817,10 +832,17 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
       }
 
       const uploadedKeys = new Set(job.uploadedObjectKeys);
+      const reportProgress = () => {
+        if (!serviceStarted) return;
+        const sent = batch.uploads.filter(target => uploadedKeys.has(target.object_key)).length;
+        uploadService.updateShelfUpload(job.id, sent, batch.uploads.length);
+      };
+      reportProgress();
       const checkpointUpload = async (key: string) => {
         uploadedKeys.add(key);
         job.uploadedObjectKeys = [...uploadedKeys];
         await updateJob(job);
+        reportProgress();
       };
       const captureTargets = batch.uploads.slice(0, job.images.length);
       const uploadErrors: unknown[] = [];
@@ -1028,9 +1050,11 @@ async function processJob(job: StoredSessionUpload): Promise<string[]> {
       // not be written.
     }
     await removeJob(job.id);
+    completed = true;
     return sessionResult(urls, batchId);
   } finally {
     activeJobIds.delete(job.id);
+    if (serviceStarted) uploadService.finishShelfUpload(job.id, completed);
   }
 }
 
@@ -1052,6 +1076,18 @@ export async function uploadSessionImages(
   captureProgress?: CaptureProgress
 ): Promise<SessionImageUrls> {
   if (images.length === 0) return [];
+
+  if (Platform.OS === 'android' && Number(Platform.Version) >= 33 &&
+      NativeModules.OpenDevOptions?.beginShelfUpload && AppState.currentState === 'active') {
+    const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
+    try {
+      if (!(await PermissionsAndroid.check(permission))) {
+        await PermissionsAndroid.request(permission);
+      }
+    } catch (error) {
+      console.warn('[IR SDK][Session] Could not request notification permission', error);
+    }
+  }
 
   const persistentImages = await mapWithConcurrency(
     images,
@@ -1110,7 +1146,7 @@ export async function uploadSessionImages(
     }
   }
 
-  void processJob(job).catch(async (error) => {
+  void processJob(job, true).catch(async (error) => {
     console.warn('[IR SDK][Session] Upload queued for retry', {
       batchId: job.options.batch_id || job.batch?.batch_id,
       error: error instanceof Error ? error.message : String(error),

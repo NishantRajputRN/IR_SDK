@@ -438,6 +438,7 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
   ) {
     overlapExecutor.execute {
       try {
+        ensureShelfVisionReady()
         val maxSize = if (live) 800 else 1200
         val overlap = ShelfPanorama.checkPair(referenceUri, direction, minimumOverlap, maxSize) { reference ->
           val uri = if (reference) referenceUri else imageUri
@@ -469,6 +470,7 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
       require(paths.isNotEmpty()) { "At least one image is required" }
       panoramaExecutor.execute {
         try {
+          ensureShelfVisionReady()
           // OpenPano is tuned for shelf captures. Other thresholds retain
           // the existing stitcher, which enforces the requested minimum.
           val panorama = if (minOverlapPercent == 15.0) {
@@ -536,6 +538,18 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
       }
     } catch (error: Exception) {
       promise.reject("E_IMAGE_STITCH", error.message, error)
+    }
+  }
+
+  private fun ensureShelfVisionReady() {
+    val delivery = try {
+      Class.forName("com.performics.ShelfVisionDelivery")
+    } catch (_: ClassNotFoundException) { return }
+    try {
+      delivery.getMethod("ensureReady", android.content.Context::class.java, android.app.Activity::class.java)
+        .invoke(null, reactApplicationContext, reactApplicationContext.currentActivity)
+    } catch (error: java.lang.reflect.InvocationTargetException) {
+      throw IllegalStateException(error.targetException.message ?: "Could not prepare image processing.", error.targetException)
     }
   }
 

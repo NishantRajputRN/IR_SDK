@@ -87,6 +87,8 @@ function Question({ round, flag, draft, number, onSave, onOpenProductMaster, upl
     setSaving(true);
     try {
       await onSave(answer, fields, skip);
+      setChoice(skip ? 'skip' : answer);
+      onSelectAnswer(skip ? 'skip' : answer);
     } finally { setSaving(false); }
   };
   const button = (title: string, action: () => void, key = title, selected = false) =>
@@ -111,15 +113,22 @@ function Question({ round, flag, draft, number, onSave, onOpenProductMaster, upl
     {(existing || skipped) && <Text style={styles.savedStatus}>✓ Saved on device · {existing ? (labels[existing.answer] ?? existing.answer) : 'Skipped'}</Text>}
     <Text style={styles.sectionLabel}>YOUR ANSWER</Text>
     {flag.answers.map(answer => button(labels[answer] ?? answer.replace(/_/g, ' '), () => {
+      // Opening a detail picker does not commit the parent answer.
+      if (answer === 'not_a_product') {
+        setKindPickerOpen(true);
+        return;
+      }
+      if (answer === 'box_wrong') {
+        setIssuePickerOpen(true);
+        return;
+      }
       setChoice(answer);
       onSelectAnswer(answer);
       if (answer === 'scan_barcode') {
         if (onOpenProductMaster) onOpenProductMaster(round, flag);
         else setScannerOpen(true);
-      } else if (answer === 'not_a_product') {
-        setKindPickerOpen(true);
-      } else if (answer === 'box_wrong') {
-        setIssuePickerOpen(true);
+
+
       } else if (['pick_candidate', 'mark_missing'].includes(answer)) {
         setChoice(answer);
       } else {
@@ -128,31 +137,33 @@ function Question({ round, flag, draft, number, onSave, onOpenProductMaster, upl
     }, answer, (choice || existing?.answer) === answer))}
     {choice === 'pick_candidate' && flag.candidates?.map(item =>
       button(item.sku, () => { void save('pick_candidate', { sku: item.sku }); }, item.sku, existing?.answer === 'pick_candidate' && existing.sku === item.sku))}
-    {existing?.answer === 'not_a_product' && <Text style={styles.savedStatus}>Selected type: {String(existing.not_a_product_kind ?? '').replace(/_/g, ' ')}</Text>}
+    {existing?.answer === 'not_a_product' && !!existing.not_a_product_kind && <Text style={styles.savedStatus}>Selected type: {String(existing.not_a_product_kind).replace(/_/g, ' ')}</Text>}
     <Modal visible={kindPickerOpen} transparent animationType="fade" onRequestClose={() => setKindPickerOpen(false)}>
-      <View style={styles.pickerBackdrop}><View style={styles.pickerCard}>
+      <Pressable style={styles.pickerBackdrop} onPress={() => setKindPickerOpen(false)} accessible={false}>
+        <Pressable style={styles.pickerCard} onPress={event => event.stopPropagation()} accessible={false}>
         <Text style={[styles.questionTitle, { flex: 0 }]}>What is inside this box?</Text>
         <Text style={styles.caption}>Select one type to complete “Not a product”.</Text>
-        {['price_tag', 'poster', 'shelf_edge', 'empty_gap', 'fixture', 'other'].map(kind =>
+        {['price_tag', 'poster', 'other'].map(kind =>
           button(kind.replace(/_/g, ' '), () => {
             void save('not_a_product', { not_a_product_kind: kind }).then(() => setKindPickerOpen(false));
           }, kind, existing?.answer === 'not_a_product' && existing.not_a_product_kind === kind))}
-        {button('Cancel', () => setKindPickerOpen(false), 'cancel-kind')}
-      </View></View>
+      </Pressable>
+      </Pressable>
     </Modal>
-    {existing?.answer === 'box_wrong' && <Text style={styles.savedStatus}>Selected issue: {String(existing.box_issue ?? '').replace(/_/g, ' ')}</Text>}
+    {existing?.answer === 'box_wrong' && !!existing.box_issue && <Text style={styles.savedStatus}>Selected issue: {String(existing.box_issue).replace(/_/g, ' ')}</Text>}
     <Modal visible={issuePickerOpen} transparent animationType="fade" onRequestClose={() => setIssuePickerOpen(false)}>
-      <View style={styles.pickerBackdrop}><View style={styles.pickerCard}>
+      <Pressable style={styles.pickerBackdrop} onPress={() => setIssuePickerOpen(false)} accessible={false}>
+        <Pressable style={styles.pickerCard} onPress={event => event.stopPropagation()} accessible={false}>
         <Text style={[styles.questionTitle, { flex: 0 }]}>What needs correction?</Text>
-        <Text style={styles.caption}>Select one issue to complete your answer.</Text>
+        <Text style={styles.caption}>Choose the issue with the highlighted box.</Text>
         {[{ value: 'two_products', title: 'Box contains two products' },
           { value: 'partial', title: 'Product is only partially boxed' },
           { value: 'too_big', title: 'Box is too large' }].map(issue =>
           button(issue.title, () => {
             void save('box_wrong', { box_issue: issue.value }).then(() => setIssuePickerOpen(false));
           }, issue.value, existing?.answer === 'box_wrong' && existing.box_issue === issue.value))}
-        {button('Cancel', () => setIssuePickerOpen(false), 'cancel-issue')}
-      </View></View>
+      </Pressable>
+      </Pressable>
     </Modal>
     {choice === 'mark_missing' && <>
       <Text style={styles.text}>Tap each missed product · {points.length} points</Text>
@@ -451,7 +462,7 @@ const createLearningStyles = (theme: LearningTheme = {}) => {
   button: { minHeight: 48, padding: 13, backgroundColor: light, borderWidth: 1, borderColor: '#dde7ec', borderRadius: 12, justifyContent: 'center' },
   buttonText: { color: primary, fontFamily: 'Roboto-Regular', fontSize: 14, fontWeight: '600', textAlign: 'center' },
   selectedButton: { backgroundColor: primary, borderColor: primary },
-  selectedButtonText: { color: accent },
+  selectedButtonText: { color: '#ffffff', fontWeight: '700' },
   pressed: { backgroundColor: light, borderColor: primary },
   disabled: { opacity: 0.5 },
   footer: { paddingHorizontal: 20, paddingTop: 12, gap: 9, backgroundColor: background, borderTopWidth: 1, borderTopColor: '#e1e9ed' },

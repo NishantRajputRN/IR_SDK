@@ -60,6 +60,20 @@ export function isReviewFlagComplete(draft: ReviewDraft | undefined, flagId: str
     answer.flag_id === flagId && draft.acknowledged?.includes(answer.answer_id)));
 }
 
+/** Counts only questions still awaiting a confirmed server answer/skip. */
+export async function getPendingReviewCounts(rounds: ReviewRound[]) {
+  const drafts = await Promise.all(rounds.map(round => loadReviewDraft(round)));
+  const sessions = new Set<string>();
+  let questionCount = 0;
+  rounds.forEach((round, index) => {
+    const pending = round.flags.flags.filter(flag =>
+      !isReviewFlagComplete(drafts[index], flag.flag_id)).length;
+    if (pending) sessions.add(round.session_id);
+    questionCount += pending;
+  });
+  return { reviewCount: sessions.size, questionCount };
+}
+
 export async function getIncompleteReviewRounds(rounds: ReviewRound[]): Promise<ReviewRound[]> {
   const drafts = await Promise.all(rounds.map(round => loadReviewDraft(round)));
   return rounds.filter((round, index) => !round.flags.flags.length ||
@@ -72,7 +86,7 @@ export function validateReviewAnswer(round: ReviewRound, answer: ReviewAnswer): 
   if (!flag || !flag.answers.includes(answer.answer)) return 'This answer is not allowed for this product.';
   if (answer.answer === 'scan_barcode' && (typeof answer.gtin !== 'string' || !answer.gtin.trim())) return 'Scan a product barcode first.';
   if (answer.answer === 'pick_candidate' && !flag.candidates?.some(item => item.sku === answer.sku)) return 'Choose a suggested product first.';
-  if (answer.answer === 'not_a_product' && !['price_tag', 'poster', 'shelf_edge', 'empty_gap', 'fixture', 'other'].includes(String(answer.not_a_product_kind))) return 'Select what the box contains first.';
+  if (answer.answer === 'not_a_product' && !['price_tag', 'poster', 'other'].includes(String(answer.not_a_product_kind))) return 'Select what the box contains first.';
   if (answer.answer === 'box_wrong' && !['two_products', 'partial', 'too_big'].includes(String(answer.box_issue))) return 'Select the box issue first.';
   if (answer.answer === 'mark_missing' && (!Array.isArray(answer.missing_points) || !answer.missing_points.length ||
     !answer.missing_points.every(point => Array.isArray(point) && point.length === 2 && point.every(value => typeof value === 'number' && Number.isFinite(value))))) return 'Tap the missed products in the photo first.';
@@ -139,16 +153,20 @@ export async function submitReviewDraft(round: ReviewRound, flagId?: string): Pr
   try { return await operation; } finally { submissions.delete(id); }
 }
 
-export async function downloadReviewRounds(user: string, signal?: AbortSignal): Promise<ReviewRound[]> {
-  const cache = await AsyncStorage.getItem(key(user));
+export async function downloadReviewRounds(storeId: string, signal?: AbortSignal): Promise<ReviewRound[]> {
+  const store = String(storeId ?? '').trim();
+  if (!store) throw new Error('Store ID is required to load reviews');
+  // Store-scoped cache must never fall back to another store's/user's rounds.
+  const cacheKey = '@ir-sdk/learning-store-v1/' + encodeURIComponent(store);
+  const cache = await AsyncStorage.getItem(cacheKey);
   try {
-    const response = await sdkFetch('https://shelfassure.parinaam.in/bpi/v1/getReviewRounds?user_id=' +
-      encodeURIComponent(user) + '&status=pending', { method: 'POST', signal });
+    const response = await sdkFetch('https://shelfassure.parinaam.in/bpi/v1/getReviewRounds?status=pending&store_id=' +
+      encodeURIComponent(store), { method: 'POST', signal });
     if (!response.ok) throw new Error('Review download failed (' + response.status + ')');
     const body = await response.json();
-    console.info('[IR SDK][Learning] Pending rounds response', JSON.stringify({ user_id: user, data: body }));
+    console.info('[IR SDK][Learning] Pending rounds response', JSON.stringify({ store_id: store, data: body }));
     if (!Array.isArray(body)) throw new Error('Unexpected review rounds response');
-    const rounds: ReviewRound[] = body.filter(item => item?.user_id === user &&
+    const rounds: ReviewRound[] = body.filter(item => String(item?.store_id) === store &&
       typeof item.session_id === 'string' && Number.isInteger(item.round) &&
       Array.isArray(item.flags?.flags) && Array.isArray(item.flags?.images));
     for (const round of rounds) {
@@ -156,7 +174,7 @@ export async function downloadReviewRounds(user: string, signal?: AbortSignal): 
       await submitReviewDraft(round).catch(() => undefined);
     }
     if (signal?.aborted) throw new Error('Review download cancelled');
-    await AsyncStorage.setItem(key(user), JSON.stringify(rounds));
+    await AsyncStorage.setItem(cacheKey, JSON.stringify(rounds));
     return getIncompleteReviewRounds(rounds);
   } catch (error) {
     if (signal?.aborted) throw error;
