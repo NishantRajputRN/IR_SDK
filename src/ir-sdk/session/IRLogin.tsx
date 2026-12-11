@@ -317,7 +317,7 @@ export function IRSessionHost() {
       hadOpenSession.current = true;
     } else if (hadOpenSession.current) {
       hadOpenSession.current = false;
-      Orientation.unlockAllOrientations();
+      Orientation.lockToPortrait();
     }
   }, [session]);
 
@@ -541,6 +541,7 @@ export function IRSessionHost() {
             initialOrientation={session.options.capture_orientation}
             initialCaptureProgress={session.captureProgress}
             recaptureReferenceUri={session.options.recapture_reference_uri}
+            enableOrientationGyroValidation={session.options.enable_orientation_gyro_validation}
             showOverlapGuide={
               session.options.enable_panorama_stitching !== false &&
               session.options.show_overlap_guide

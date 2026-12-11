@@ -57,5 +57,5 @@ export type {
 
 export { LearningModuleScreen, downloadLearningResults } from './ir-sdk/screens/LearningModuleScreen';
 
-export { LearningReviewScreen } from './ir-sdk/screens/LearningReviewScreen';
+export { LearningReviewScreen, ObjectTrainingPhoto } from './ir-sdk/screens/LearningReviewScreen';
 export { downloadReviewRounds, getPendingReviewCounts } from './ir-sdk/services/activeLearning';

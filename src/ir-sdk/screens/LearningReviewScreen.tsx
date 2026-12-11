@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Modal, NativeModules, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { GestureHandlerRootView, PanGestureHandler, PinchGestureHandler, State, TapGestureHandler } from 'react-native-gesture-handler';
+import Orientation from 'react-native-orientation-locker';
 import { BarcodeScannerScreen } from './BarcodeScannerScreen';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   loadReviewDraft, saveReviewDraft, submitReviewDraft, reviewTimestamp, reviewUuid, validateReviewAnswer, isReviewFlagComplete, getIncompleteReviewRounds,
   type ReviewDraft, type ReviewFlag, type ReviewRound, type ReviewView,
@@ -14,24 +16,319 @@ const labels: Record<string, string> = {
   label_right: 'My earlier answer is right', model_right: 'New prediction is right',
   neither: 'Neither is right', all_boxed: 'Every product is boxed', mark_missing: 'Mark missed products',
 };
-function Region({ round, view, boxes, onPoint, onOpen, onSelect, selectedFlag }: {
-  round: ReviewRound; view: ReviewView; boxes?: { view: ReviewView; label: string; flagId?: string }[]; selectedFlag?: string; onSelect?: (flagId: string) => void; onPoint?: (point: number[]) => void; onOpen?: () => void;
+type PhotoTransform = { scale: number; x: number; y: number };
+const initialPhotoTransform: PhotoTransform = { scale: 1, x: 0, y: 0 };
+
+type BoxDrag = { box: number[]; corner?: { left: boolean; top: boolean } };
+const boxCorners = [
+  { left: true, top: true }, { left: false, top: true },
+  { left: true, top: false }, { left: false, top: false },
+];
+
+function boxContainsPoint(box: readonly number[] | undefined, x: number, y: number) {
+  if (box?.length !== 4) return false;
+  const [left, top, right, bottom] = box as readonly [number, number, number, number];
+  return x >= left && x <= right && y >= top && y <= bottom;
+}
+
+function startBoxDrag(box: number[], x: number, y: number, width: number, height: number): BoxDrag | undefined {
+  const [left, top, right, bottom] = box as [number, number, number, number];
+  const corners = boxCorners.map(corner => ({
+    corner,
+    distance: Math.hypot((x - (corner.left ? left : right)) * width, (y - (corner.top ? top : bottom)) * height),
+  }));
+  const nearest = corners.reduce((best, candidate) => candidate.distance < best.distance ? candidate : best);
+  if (nearest.distance <= 24) return { box, corner: nearest.corner };
+  return boxContainsPoint(box, x, y) ? { box } : undefined;
+}
+
+function dragBox({ box, corner }: BoxDrag, dx: number, dy: number): number[] {
+  const [left, top, right, bottom] = box as [number, number, number, number];
+  const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+  if (!corner) {
+    const x = clamp(dx, -left, 1 - right);
+    const y = clamp(dy, -top, 1 - bottom);
+    return [left + x, top + y, right + x, bottom + y];
+  }
+  const minWidth = Math.min(0.01, right - left);
+  const minHeight = Math.min(0.01, bottom - top);
+  return [
+    corner.left ? clamp(left + dx, 0, right - minWidth) : left,
+    corner.top ? clamp(top + dy, 0, bottom - minHeight) : top,
+    corner.left ? right : clamp(right + dx, left + minWidth, 1),
+    corner.top ? bottom : clamp(bottom + dy, top + minHeight, 1),
+  ];
+}
+
+function ZoomableReviewPhoto({ width, height, photoWidth, photoHeight, onTap, onDoubleTap, editingBox, onAdjustBox, onBeginAdjustment, children }: {
+  width: number; height: number; photoWidth: number; photoHeight: number;
+  onTap: (x: number, y: number) => void;
+  onDoubleTap: (x: number, y: number) => void;
+  editingBox?: { index: number; box: number[] };
+  onAdjustBox: (index: number, box: number[]) => void;
+  onBeginAdjustment: (index: number, original: number[]) => void;
+  children: React.ReactNode;
+}) {
+  const [transform, setTransform] = useState(initialPhotoTransform);
+  const current = useRef(initialPhotoTransform);
+  const pan = useRef<React.ComponentRef<typeof PanGestureHandler>>(null);
+  const doubleTap = useRef<React.ComponentRef<typeof TapGestureHandler>>(null);
+  const panStart = useRef<PhotoTransform | undefined>(undefined);
+  const boxDrag = useRef<{ index: number; drag: BoxDrag; changed: boolean } | undefined>(undefined);
+  const pinchStart = useRef<{ transform: PhotoTransform; x: number; y: number } | undefined>(undefined);
+
+  const updateTransform = (scale: number, x: number, y: number) => {
+    const limitX = Math.max(0, (photoWidth * scale - width) / 2);
+    const limitY = Math.max(0, (photoHeight * scale - height) / 2);
+    current.current = {
+      scale,
+      x: Math.max(-limitX, Math.min(limitX, x)),
+      y: Math.max(-limitY, Math.min(limitY, y)),
+    };
+    setTransform(current.current);
+  };
+  const toPhotoPoint = (viewX: number, viewY: number, { scale, x, y }: PhotoTransform) => ({
+    x: (viewX - width / 2 - x) / (photoWidth * scale) + 0.5,
+    y: (viewY - height / 2 - y) / (photoHeight * scale) + 0.5,
+  });
+  const tapPhoto = (viewX: number, viewY: number, action: typeof onTap) => {
+    const point = toPhotoPoint(viewX, viewY, current.current);
+    if (point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1) action(point.x, point.y);
+  };
+
+  return <PinchGestureHandler
+    simultaneousHandlers={pan}
+    onGestureEvent={({ nativeEvent: event }) => {
+      const start = pinchStart.current ?? {
+        transform: current.current, x: event.focalX, y: event.focalY,
+      };
+      pinchStart.current = start;
+      panStart.current = undefined;
+      const scale = Math.max(1, Math.min(5, start.transform.scale * event.scale));
+      const ratio = scale / start.transform.scale;
+      updateTransform(
+        scale,
+        event.focalX - width / 2 + (start.transform.x - start.x + width / 2) * ratio,
+        event.focalY - height / 2 + (start.transform.y - start.y + height / 2) * ratio,
+      );
+    }}
+    onHandlerStateChange={({ nativeEvent: event }) => {
+      if (event.oldState === State.ACTIVE) pinchStart.current = undefined;
+    }}
+  >
+    <PanGestureHandler ref={pan} maxPointers={1} minDist={8}
+      onHandlerStateChange={({ nativeEvent: event }) => {
+        if (event.state === State.ACTIVE && !pinchStart.current) {
+          const start = current.current;
+          panStart.current = start;
+          if (editingBox) {
+            const point = toPhotoPoint(event.x - event.translationX, event.y - event.translationY, start);
+            const drag = startBoxDrag(editingBox.box, point.x, point.y, photoWidth * start.scale, photoHeight * start.scale);
+            if (drag) boxDrag.current = { index: editingBox.index, drag, changed: false };
+          }
+        }
+        if (event.oldState === State.ACTIVE) {
+          panStart.current = undefined;
+          boxDrag.current = undefined;
+        }
+      }}
+      onGestureEvent={({ nativeEvent: event }) => {
+        const start = panStart.current;
+        if (!start) return;
+        const drag = boxDrag.current;
+        if (drag) {
+          const adjusted = dragBox(drag.drag, event.translationX / (photoWidth * start.scale), event.translationY / (photoHeight * start.scale));
+          if (!drag.changed) {
+            if (adjusted.every((value, edge) => value === drag.drag.box[edge])) return;
+            drag.changed = true;
+            onBeginAdjustment(drag.index, drag.drag.box);
+          }
+          onAdjustBox(drag.index, adjusted);
+        } else {
+          updateTransform(start.scale, start.x + event.translationX, start.y + event.translationY);
+        }
+      }}>
+      <TapGestureHandler waitFor={doubleTap} maxDist={8}
+        onHandlerStateChange={({ nativeEvent: event }) => {
+          if (event.state === State.ACTIVE) tapPhoto(event.x, event.y, onTap);
+        }}>
+        <TapGestureHandler ref={doubleTap} numberOfTaps={2} maxDist={12} maxDelayMs={260}
+          onHandlerStateChange={({ nativeEvent: event }) => {
+            if (event.state === State.ACTIVE) tapPhoto(event.x, event.y, onDoubleTap);
+          }}>
+          <View collapsable={false} style={{ width, height, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+            <View pointerEvents="none" style={{ transform: [{ translateX: transform.x }, { translateY: transform.y }, { scale: transform.scale }] }}>
+              {children}
+            </View>
+          </View>
+        </TapGestureHandler>
+      </TapGestureHandler>
+    </PanGestureHandler>
+  </PinchGestureHandler>;
+}
+
+type PredefinedBoxEdits = Record<number, { bbox?: number[]; delete_by_user?: true }>;
+
+function Region({ round, view, boxes, onPoint, onOpen, onSelect, selectedFlag, allowProductSelection, trainingSelections }: {
+  allowProductSelection?: boolean;
+  trainingSelections?: {
+    boxes: number[][];
+    update: React.Dispatch<React.SetStateAction<number[][]>>;
+    predefinedEdits: PredefinedBoxEdits;
+    updatePredefined: React.Dispatch<React.SetStateAction<PredefinedBoxEdits>>;
+  };
+  round: Pick<ReviewRound, 'session_id'> & { flags: Pick<ReviewRound['flags'], 'images'> }; view: ReviewView; boxes?: { view: ReviewView; label: string; flagId?: string }[]; selectedFlag?: string; onSelect?: (flagId: string) => void; onPoint?: (point: number[]) => void; onOpen?: () => void;
 }) {
   const styles = useContext(LearningStyles);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [failed, setFailed] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewSpace, setPreviewSpace] = useState({ width: 0, height: 0 });
+  const [localSelections, setLocalSelections] = useState<number[][]>([]);
+  const selections = trainingSelections?.boxes ?? localSelections;
+  const setSelections = trainingSelections?.update ?? setLocalSelections;
+  const [localPredefinedEdits, setLocalPredefinedEdits] = useState<PredefinedBoxEdits>({});
+  const predefinedEdits = trainingSelections?.predefinedEdits ?? localPredefinedEdits;
+  const setPredefinedEdits = trainingSelections?.updatePredefined ?? setLocalPredefinedEdits;
+  const [selectedBox, setSelectedBox] = useState<number>();
+  const [undoActions, setUndoActions] = useState<Array<() => void>>([]);
+  const [selectionMessage, setSelectionMessage] = useState('');
+  const photoGeneration = useRef(0);
+  const latestRequest = useRef(0);
+  const selector = trainingSelections && Platform.OS === 'android'
+    ? NativeModules.ShelfProductSelection : undefined;
+  useEffect(() => {
+    setLocalSelections([]);
+    setUndoActions([]);
+    setLocalPredefinedEdits({});
+    setSelectedBox(undefined);
+    setSelectionMessage('');
+    setPreviewOpen(false);
+    return () => { photoGeneration.current++; };
+  }, [round.session_id, view.image_name]);
   const image = round.flags.images.find(item => item.image_name === view.image_name);
+  const landscapePreview = !!image && image.width > image.height;
+  useEffect(() => {
+    if (!previewOpen || !allowProductSelection) return;
+    if (landscapePreview) Orientation.lockToLandscape();
+    else Orientation.lockToPortrait();
+    return () => {
+      if (Platform.OS === 'android') Orientation.lockToPortrait();
+      else Orientation.unlockAllOrientations();
+    };
+  }, [allowProductSelection, landscapePreview, previewOpen]);
   if (!image || image.width <= 0 || image.height <= 0) return <Text style={styles.text}>Photo unavailable.</Text>;
   const uri = image.image_url ?? 'https://shelfassure.parinaam.in/api/uploads/files/' +
     encodeURIComponent(image.bucket || 'cpmindia') + '/' +
     image.image_name.split('/').map(encodeURIComponent).join('/');
   const regions: { view: ReviewView; label: string; flagId?: string }[] = boxes ?? [{ view, label: '' }];
-  return <Pressable accessibilityRole={onOpen || onSelect ? "button" : undefined} accessibilityLabel={onOpen ? "Open photo review" : undefined} disabled={(!onPoint && !onOpen && !onSelect) || failed} onLayout={event => setSize(event.nativeEvent.layout)}
+  const aspectRatio = image.width / image.height;
+  const previewWidth = Math.min(previewSpace.width, previewSpace.height * aspectRatio);
+  const predefined = regions.map(({ view: region }, index) => {
+    const box = region.bbox;
+    if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite)) return undefined;
+    const edit = predefinedEdits[index];
+    if (edit?.delete_by_user) return undefined;
+    return edit?.bbox ?? box.map((value, edge) => value / (edge % 2 ? image.height : image.width));
+  });
+  const findBoxAtPoint = (x: number, y: number, includePredefined = true) => {
+    let hit: number | undefined;
+    let smallestArea = Infinity;
+    const checkHit = (box: number[] | undefined, index: number) => {
+      if (!box || !boxContainsPoint(box, x, y)) return;
+      const area = (box[2]! - box[0]!) * (box[3]! - box[1]!);
+      if (area <= smallestArea) {
+        smallestArea = area;
+        hit = index;
+      }
+    };
+    if (includePredefined) predefined.forEach((box, index) => checkHit(box, -index - 1));
+    selections.forEach(checkHit);
+    return hit;
+  };
+  const selectProduct = (x: number, y: number) => {
+    if (failed) return;
+    const hit = findBoxAtPoint(x, y);
+    if (hit !== undefined) {
+      setSelectedBox(hit);
+      return;
+    }
+    if (!selector) return;
+    setSelectedBox(undefined);
+    const generation = photoGeneration.current;
+    const request = ++latestRequest.current;
+    setSelectionMessage(__DEV__ ? 'Finding product…' : 'Finding product… First use may download the model.');
+    selector.select(uri, x, y).then((box: number[] | null) => {
+      if (photoGeneration.current !== generation) return;
+      if (box) {
+        setSelections(previous => previous.some(item => boxContainsPoint(item, x, y))
+          ? previous : [...previous, box]);
+      }
+      if (latestRequest.current === request) {
+        setSelectionMessage(box ? '' : 'No product found. Tap the centre of the product.');
+      }
+    }).catch((error: unknown) => {
+      if (photoGeneration.current !== generation || latestRequest.current !== request) return;
+      setSelectionMessage(error instanceof Error ? error.message : 'Could not select a product. Tap to retry.');
+    });
+  };
+  const rememberUndo = (action: () => void) => {
+    setUndoActions(previous => [...previous, action]);
+  };
+  const undoLastBoxChange = () => {
+    const action = undoActions[undoActions.length - 1];
+    if (!action) return;
+    setUndoActions(previous => previous.slice(0, -1));
+    action();
+  };
+  const removeProductSelection = (x: number, y: number) => {
+    if (failed) return;
+    const hit = findBoxAtPoint(x, y, !!trainingSelections);
+    if (hit === undefined) return;
+    setSelectedBox(undefined);
+    if (hit < 0) {
+      const index = -hit - 1;
+      const previousEdit = predefinedEdits[index];
+      rememberUndo(() => {
+        setPredefinedEdits(previous => ({ ...previous, [index]: previousEdit ?? {} }));
+        setSelectedBox(hit);
+      });
+      setPredefinedEdits(previous => ({
+        ...previous,
+        [index]: { ...previous[index], delete_by_user: true },
+      }));
+    } else {
+      const box = selections[hit];
+      if (!box) return;
+      rememberUndo(() => {
+        setSelections(previous => [...previous.slice(0, hit), box, ...previous.slice(hit)]);
+        setSelectedBox(hit);
+      });
+      setSelections(previous => previous.filter((_, index) => index !== hit));
+    }
+  };
+  const activeBoxIndex = selectedBox ?? selections.length - 1;
+  const activeBox = selectedBox !== undefined && selectedBox < 0
+    ? predefined[-selectedBox - 1] : selections[activeBoxIndex];
+  const adjustBox = (index: number, adjusted: number[]) => {
+    if (index < 0) setPredefinedEdits(previous => ({ ...previous, [-index - 1]: { ...previous[-index - 1], bbox: adjusted } }));
+    else setSelections(previous => previous.map((box, position) => position === index ? adjusted : box));
+  };
+  const closePreview = () => setPreviewOpen(false);
+  const renderPhoto = (fullScreen = false) => <Pressable
+    accessibilityRole={onOpen || onSelect || allowProductSelection ? 'button' : undefined}
+    accessibilityLabel={fullScreen ? 'Shelf photo. Tap a product to select it.'
+      : allowProductSelection ? 'Open full-screen photo' : onOpen ? 'Open photo review' : undefined}
+    disabled={(!onPoint && !onOpen && !onSelect && !allowProductSelection) || fullScreen || failed}
+    onLayout={fullScreen ? undefined : event => setSize(event.nativeEvent.layout)}
     onPress={event => {
+      if (allowProductSelection && !fullScreen) { setPreviewOpen(true); return; }
       if (onOpen) { onOpen(); return; }
-      if (!size.width || !size.height) return;
-      const x = event.nativeEvent.locationX / size.width * image.width;
-      const y = event.nativeEvent.locationY / size.height * image.height;
+      const width = fullScreen ? previewWidth : size.width;
+      const height = fullScreen ? previewWidth / aspectRatio : size.height;
+      if (!width || !height) return;
+      const x = event.nativeEvent.locationX / width * image.width;
+      const y = event.nativeEvent.locationY / height * image.height;
       if (onSelect) {
         const hits = regions.filter(region => {
           const b = region.view.bbox;
@@ -45,19 +342,71 @@ function Region({ round, view, boxes, onPoint, onOpen, onSelect, selectedFlag }:
         return;
       }
       onPoint?.([Math.round(x), Math.round(y)]);
-    }} style={{ aspectRatio: image.width / image.height, width: '100%', backgroundColor: '#e8eef2', borderRadius: 12, overflow: 'hidden' }}>
+    }} style={{ aspectRatio, width: fullScreen ? previewWidth : '100%', backgroundColor: '#e8eef2', borderRadius: fullScreen ? 0 : 12, overflow: 'hidden' }}>
     <View pointerEvents="none" style={StyleSheet.absoluteFill}><Image style={StyleSheet.absoluteFill} source={{ uri }} resizeMode="stretch" onError={() => setFailed(true)} /></View>
     {failed && <Text style={styles.text}>Could not load photo. Connect to the internet and reopen.</Text>}
-    {!failed && regions.map((region, index) => {
-      const box = region.view.bbox;
-      if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite)) return null;
-      return <View key={index} pointerEvents="none" style={{
-        position: 'absolute', left: `${box[0]! / image.width * 100}%`,
-        top: `${box[1]! / image.height * 100}%`, width: `${(box[2]! - box[0]!) / image.width * 100}%`,
-        height: `${(box[3]! - box[1]!) / image.height * 100}%`, borderColor: selectedFlag === region.flagId ? '#ffce54' : '#16e6a1', borderWidth: selectedFlag === region.flagId ? 3 : 2, backgroundColor: selectedFlag === region.flagId ? 'rgba(255,206,84,0.18)' : 'rgba(22,230,161,0.08)',
-      }} />;
+    {!failed && [...predefined.map((box, index) => ({ box, id: -index - 1 })),
+      ...selections.map((box, index) => ({ box, id: index }))].map(({ box, id }) => {
+      if (!box) return null;
+      const editing = fullScreen && !!activeBox && activeBoxIndex === id;
+      const flagged = id < 0 && !!selectedFlag && selectedFlag === regions[-id - 1]?.flagId;
+      const highlighted = editing || flagged || id >= 0;
+      return <View key={id} pointerEvents="none" style={{
+        position: 'absolute', left: `${box[0]! * 100}%`, top: `${box[1]! * 100}%`,
+        width: `${(box[2]! - box[0]!) * 100}%`, height: `${(box[3]! - box[1]!) * 100}%`,
+        borderColor: highlighted ? '#ffce54' : '#16e6a1', borderWidth: highlighted ? 3 : 2,
+        backgroundColor: id >= 0 ? undefined : flagged ? 'rgba(255,206,84,0.18)' : 'rgba(22,230,161,0.08)',
+      }}>
+        {editing && boxCorners.map(({ left, top }) => <View key={String(left) + String(top)}
+          style={[styles.boxHandle, left ? { left: -5 } : { right: -5 }, top ? { top: -5 } : { bottom: -5 }]} />)}
+      </View>;
     })}
+
   </Pressable>;
+  return <>
+    {renderPhoto()}
+    {allowProductSelection && <Modal
+      visible={previewOpen}
+      animationType="fade"
+      supportedOrientations={landscapePreview ? ['landscape'] : ['portrait']}
+      onRequestClose={closePreview}
+    >
+      <GestureHandlerRootView style={styles.photoPreview}>
+        <SafeAreaView style={styles.photoPreview}>
+          <View style={styles.photoPreviewBody} onLayout={event => setPreviewSpace(event.nativeEvent.layout)}>
+            {previewOpen && previewWidth > 0 && <ZoomableReviewPhoto
+              key={previewSpace.width + 'x' + previewSpace.height}
+              width={previewSpace.width} height={previewSpace.height}
+              photoWidth={previewWidth} photoHeight={previewWidth / aspectRatio}
+              onTap={selectProduct} onDoubleTap={removeProductSelection}
+              editingBox={activeBox ? { index: activeBoxIndex, box: activeBox } : undefined}
+              onAdjustBox={adjustBox}
+              onBeginAdjustment={(boxIndex, original) => rememberUndo(() => {
+                adjustBox(boxIndex, original);
+                setSelectedBox(boxIndex);
+              })}>
+              {renderPhoto(true)}
+            </ZoomableReviewPhoto>}
+            {!failed && !!selectionMessage && <View pointerEvents="none" style={{
+              position: 'absolute', left: 12, right: 12, bottom: 12, padding: 8, borderRadius: 8, backgroundColor: '#162635',
+            }}><Text accessibilityLiveRegion="polite" style={{ color: '#fff', textAlign: 'center' }}>{selectionMessage}</Text></View>}
+            {undoActions.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel="Undo last box change"
+              onPress={undoLastBoxChange} style={[styles.photoPreviewClose, styles.photoPreviewUndo]}>
+              <View pointerEvents="none" style={styles.undoIcon}>
+                <View style={styles.undoCurve} />
+                <View style={[styles.undoArrowStroke, styles.undoArrowUpper]} />
+                <View style={[styles.undoArrowStroke, styles.undoArrowLower]} />
+              </View>
+            </Pressable>}
+            <Pressable accessibilityRole="button" accessibilityLabel="Close photo preview"
+              onPress={closePreview} style={styles.photoPreviewClose}>
+              <Text style={styles.photoPreviewCloseIcon}>×</Text>
+            </Pressable>
+          </View>
+        </SafeAreaView>
+      </GestureHandlerRootView>
+    </Modal>}
+  </>;
 }
 
 function Question({ round, flag, draft, number, onSave, onOpenProductMaster, uploadedGtin, onSelectAnswer }: {
@@ -330,7 +679,7 @@ function LearningReviewContent({ route, navigation, onOpenProductMaster, onAllRe
           return Number(imageComplete(left)) - Number(imageComplete(right));
         }).map(imageName => {
         const flags = round.flags.flags.filter(flag => flag.view.image_name === imageName);
-        const boxes = flags.filter(flag => !selectedImage || flag.flag_id === activeFlag?.flag_id).map(flag => ({
+        const boxes = flags.map(flag => ({
           view: flag.view, label: '', flagId: flag.flag_id,
         }));
         const photos = Array.from(new Set(flags.map(flag => flag.view.image_name)));
@@ -346,7 +695,7 @@ function LearningReviewContent({ route, navigation, onOpenProductMaster, onAllRe
               ? `${submittedCount}/${imageFlags.length}`
               : savedCount > 0 ? `${savedCount}/${imageFlags.length} Saved` : '';
             return <View key={photo}>
-              <Region round={round} view={flags.find(flag => flag.view.image_name === photo)!.view} boxes={photoBoxes} selectedFlag={activeFlag?.flag_id} onOpen={!selectedImage && !photoComplete ? () => navigation.navigate('Learning photo review', { rounds, allReviewRounds, sessionIndex: index, selectedImage: imageName }) : undefined} />
+              <Region allowProductSelection={!!selectedImage} round={round} view={flags.find(flag => flag.view.image_name === photo)!.view} boxes={photoBoxes} selectedFlag={activeFlag?.flag_id} onOpen={!selectedImage && !photoComplete ? () => navigation.navigate('Learning photo review', { rounds, allReviewRounds, sessionIndex: index, selectedImage: imageName }) : undefined} />
               {!selectedImage && !!photoStatus && <View pointerEvents="none" style={[styles.completeBadge, !submittedCount && styles.savedImageBadge]}>
                 <View style={styles.doneIcon}><Text style={styles.doneCheck}>{submittedCount ? '✓' : '•'}</Text></View>
                 <Text accessibilityLabel={photoComplete ? "Done, all image answers submitted" : photoStatus} style={styles.completeBadgeText}>{photoStatus}</Text>
@@ -420,6 +769,24 @@ const createLearningStyles = (theme: LearningTheme = {}) => {
   actionLabel: { color: primary, fontFamily: 'Roboto-Regular', fontSize: 13, fontWeight: '600', lineHeight: 20 },
   sessionId: { color: primary, fontFamily: 'Roboto-Regular', fontSize: 13, lineHeight: 20 },
   completeBadge: { position: 'absolute', top: 10, right: 10, zIndex: 2, flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: '#19733d', borderRadius: 20, paddingHorizontal: 10, paddingVertical: 6, borderWidth: 2, borderColor: '#fff', elevation: 3 },
+  photoPreview: { flex: 1, backgroundColor: '#101820' },
+  boxHandle: { position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: '#ffce54', borderWidth: 1, borderColor: '#101820' },
+  photoPreviewClose: {
+    position: 'absolute', top: 8, right: 12, width: 44, height: 44, borderRadius: 22,
+    backgroundColor: 'rgba(16,24,32,0.75)', alignItems: 'center', justifyContent: 'center',
+  },
+  photoPreviewUndo: { right: 64 },
+  undoIcon: { width: 24, height: 24 },
+  undoCurve: {
+    position: 'absolute', top: 8, left: 5, width: 16, height: 12,
+    borderColor: '#fff', borderWidth: 2, borderLeftWidth: 0,
+    borderTopRightRadius: 6, borderBottomRightRadius: 6,
+  },
+  undoArrowStroke: { position: 'absolute', left: 3, width: 7, height: 2, borderRadius: 1, backgroundColor: '#fff' },
+  undoArrowUpper: { top: 6, transform: [{ rotate: '-45deg' }] },
+  undoArrowLower: { top: 10, transform: [{ rotate: '45deg' }] },
+  photoPreviewCloseIcon: { color: '#fff', fontSize: 30, lineHeight: 34 },
+  photoPreviewBody: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   savedImageBadge: { backgroundColor: primary },
   doneIcon: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   doneCheck: { color: '#19733d', fontSize: 17, fontWeight: '700' },
@@ -476,4 +843,24 @@ const LearningStyles = createContext(createLearningStyles());
 export function LearningReviewScreen(props: React.ComponentProps<typeof LearningReviewContent> & { theme?: LearningTheme }) {
   const styles = useMemo(() => createLearningStyles(props.theme), [props.theme]);
   return <LearningStyles.Provider value={styles}><LearningReviewContent {...props} /></LearningStyles.Provider>;
+}
+
+
+export function ObjectTrainingPhoto({ sessionId, image, existingBoxes, selections, onChange, predefinedEdits, onPredefinedChange }: {
+  sessionId: string;
+  image: ReviewRound['flags']['images'][number];
+  existingBoxes: number[][];
+  selections: number[][];
+  onChange: React.Dispatch<React.SetStateAction<number[][]>>;
+  predefinedEdits: PredefinedBoxEdits;
+  onPredefinedChange: React.Dispatch<React.SetStateAction<PredefinedBoxEdits>>;
+}) {
+  return <Region
+    key={sessionId + ':' + image.image_name}
+    round={{ session_id: sessionId, flags: { images: [image] } }}
+    view={{ image_name: image.image_name, bbox: [] }}
+    boxes={existingBoxes.map(bbox => ({ label: '', view: { image_name: image.image_name, bbox } }))}
+    trainingSelections={{ boxes: selections, update: onChange, predefinedEdits, updatePredefined: onPredefinedChange }}
+    allowProductSelection
+  />;
 }

@@ -68,6 +68,7 @@ export type AuditSDKConfig = {
   initialOrientation?: CaptureOrientation;
   initialCaptureProgress?: CaptureProgress;
   recaptureReferenceUri?: string;
+  enableOrientationGyroValidation?: boolean;
   uploadUrl?: string;
   onComplete?: (result: AuditResult) => void;
   onImageCaptured?: (imageUri: string) => void;
@@ -99,6 +100,7 @@ type AuditContextValue = AuditState & {
   captureFlowLocked: boolean;
   overlapGuideImageUri?: string;
   recaptureReferenceUri?: string;
+  enableOrientationGyroValidation: boolean;
   sideOverlapGuide?: { imageUri: string; direction: 'left' | 'right' };
   uploadUrl: string;
   setOrientation: (orientation: CaptureOrientation) => void;
@@ -137,6 +139,7 @@ export function AuditProvider({
   initialOrientation,
   initialCaptureProgress,
   recaptureReferenceUri,
+  enableOrientationGyroValidation = false,
   uploadUrl = 'https://example.com/api/shelf-audits',
   onComplete,
   onImageCaptured,
@@ -420,6 +423,7 @@ export function AuditProvider({
       undoLastCapture: captureUndoHistory.current.length > 0 ? undoLastCapture : undefined,
       resumedImageCount: initialCaptureProgress?.images.length ?? 0,
       recaptureReferenceUri,
+      enableOrientationGyroValidation,
       captureDirection,
       captureFlowLocked: Boolean(sideDirection) || needsFirstDownImage,
       overlapGuideImageUri:
@@ -482,6 +486,7 @@ export function AuditProvider({
       columnDownImageCount,
       downImagesPerColumn,
       recaptureReferenceUri,
+      enableOrientationGyroValidation,
       captureDirection,
       capturePattern,
       currentStackImageUris,

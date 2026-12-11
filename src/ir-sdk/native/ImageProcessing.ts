@@ -107,7 +107,10 @@ const fallback: ImageProcessingModule = {
   },
 };
 /** Platform bridge. Individual fallbacks keep partially linked native builds safe. */
-export const SHELF_PANORAMA_MIN_OVERLAP_PERCENT = 15;
+export const SHELF_GHOST_GUIDE_PERCENT = 40;
+// Scale the previous 15% minimum at a 40% guide, respecting the native 10% floor.
+export const SHELF_PANORAMA_MIN_OVERLAP_PERCENT = Math.max(10, Math.round(SHELF_GHOST_GUIDE_PERCENT * 15 / 40));
+export const SHELF_MAX_LIVE_OVERLAP_PERCENT = SHELF_GHOST_GUIDE_PERCENT + 18;
 
 export const imageProcessing: ImageProcessingModule = {
   analyzeBlur: nativeModule?.analyzeBlur ?? fallback.analyzeBlur,

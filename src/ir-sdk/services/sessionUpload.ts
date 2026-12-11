@@ -90,6 +90,8 @@ export type SessionUploadOptions = {
   skip_session_upload?: boolean;
   /** Enables multi-image panorama guidance/stitching for the host application. Defaults to true. */
   enable_panorama_stitching?: boolean;
+  /** Validate capture tilt against the selected portrait or landscape orientation. Defaults to false. */
+  enable_orientation_gyro_validation?: boolean;
   /** Shows the previous image edge over the live camera for guided overlap. */
   show_overlap_guide?: boolean;
   /** Percentage of the preview reserved for the previous-image guide. */

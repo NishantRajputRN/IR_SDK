@@ -23,7 +23,12 @@ import {
 import Orientation, { OrientationType } from 'react-native-orientation-locker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import NativeIrSdk from '../../NativeIrSdk';
-import { imageProcessing, SHELF_PANORAMA_MIN_OVERLAP_PERCENT } from '../native/ImageProcessing';
+import {
+  imageProcessing,
+  SHELF_GHOST_GUIDE_PERCENT as ghostPercent,
+  SHELF_MAX_LIVE_OVERLAP_PERCENT,
+  SHELF_PANORAMA_MIN_OVERLAP_PERCENT,
+} from '../native/ImageProcessing';
 import { CameraOverlay } from '../components/CameraOverlay';
 import { ActionButton } from '../components/ui';
 import { useAlignment } from '../hooks/useAlignment';
@@ -73,6 +78,7 @@ export function CameraScreen() {
     captureFlowLocked,
     overlapGuideImageUri,
     recaptureReferenceUri,
+    enableOrientationGyroValidation,
     sideOverlapGuide,
     setCaptureDirection,
   } = useAudit();
@@ -226,7 +232,6 @@ export function CameraScreen() {
   const canUpload = isProductFrontBackCapture
     ? hasBarcodeImage && hasFacingImage && hasGramagePhoto
     : capturedImages.length - resumedImageCount >= requiredImageCount;
-  const ghostPercent = 40;
   const portraitPreviewWidth = cameraViewport?.landscape === false
     ? cameraViewport.width : width;
   const previewHeight = isLandscape ? height
@@ -553,7 +558,7 @@ export function CameraScreen() {
             result = alternate;
           }
         }
-        const tooMuchOverlap = result.overlapPercent > ghostPercent + 18;
+        const tooMuchOverlap = result.overlapPercent > SHELF_MAX_LIVE_OVERLAP_PERCENT;
         const matches = result.matches && !tooMuchOverlap;
         const move = direction === 'down' ? 'Move down' :
           direction === 'left' ? 'Move left' : 'Move right';
@@ -591,7 +596,7 @@ export function CameraScreen() {
       clearTimeout(timer);
     };
   }, [overlapReference, ghostGuideDirection, isLandscape, cameraReady, hasPermission,
-    device, busy, wrongOrientation, directionRequired, landscapePreviewAspect, ghostPercent]);
+    device, busy, wrongOrientation, directionRequired, landscapePreviewAspect]);
 
   const currentOverlap = liveOverlap?.reference === overlapReference &&
     liveOverlap?.direction === ghostGuideDirection && liveOverlap?.landscape === isLandscape
@@ -611,8 +616,8 @@ export function CameraScreen() {
   const overlapMatches = currentOverlap?.matches;
   const showOverlapFailure = Boolean(overlapReference) && overlapMatches === false;
   const showAlignedBorder = hasPermission && Boolean(device) && overlapMatches === true;
-  const excessiveTilt = Math.max(Math.abs(alignment.horizontalError),
-    Math.abs(alignment.verticalError)) > 15;
+  const excessiveTilt = enableOrientationGyroValidation &&
+    Math.max(Math.abs(alignment.horizontalError), Math.abs(alignment.verticalError)) > 15;
   const captureDisabled = !hasPermission || !device || !cameraReady || busy || uploading ||
     wrongOrientation || directionRequired || excessiveTilt;
 
