@@ -1,10 +1,11 @@
 import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
-export function DeletePhotoDialog({ visible, photoUri, onCancel, onDelete }: {
+export function DeletePhotoDialog({ visible, photoUri, onCancel, onDelete, onShareLogs }: {
   visible: boolean;
   photoUri?: string;
   onCancel: () => void;
   onDelete: () => void;
+  onShareLogs?: () => void;
 }) {
   return (
     <Modal transparent animationType="fade" visible={visible}
@@ -26,6 +27,11 @@ export function DeletePhotoDialog({ visible, photoUri, onCancel, onDelete }: {
               <Text style={styles.buttonText}>Delete photo</Text>
             </Pressable>
           </View>
+          {onShareLogs && (
+            <Pressable accessibilityRole="button" style={[styles.button, styles.shareLogs]} onPress={onShareLogs}>
+              <Text style={styles.buttonText}>Share camera logs</Text>
+            </Pressable>
+          )}
         </View>
       </View>
     </Modal>
@@ -52,5 +58,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center', backgroundColor: '#2b3d4c',
   },
   delete: { backgroundColor: '#b83242' },
+  shareLogs: { flex: 0, marginTop: 10 },
   buttonText: { color: '#fff', fontWeight: '700', textAlign: 'center' },
 });

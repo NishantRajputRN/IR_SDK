@@ -43,7 +43,6 @@ const EXIT_TOLERANCE = TOLERANCE + 1;
 const STABLE_ROTATION_RATE = 0.2;
 const AUTO_CAPTURE_ROTATION_RATE = 0.12;
 const AUTO_CAPTURE_ACCELERATION_CHANGE = 0.25;
-const AUTO_CAPTURE_STEADY_MS = 350;
 const AUTO_CAPTURE_SAMPLE_MAX_AGE_MS = 150;
 
 export function useAlignment(
@@ -68,7 +67,7 @@ export function useAlignment(
     let rotationRate = 0;
     let lastRotationAt = 0;
     let lastAccelerationAt = 0;
-    let steadySince: number | undefined;
+    let accelerationChange = Infinity;
     let previousAcceleration: { x: number; y: number; z: number } | undefined;
     let horizontalAligned = false;
     let verticalAligned = false;
@@ -76,42 +75,37 @@ export function useAlignment(
     const magnetometerSub = magnetometer.subscribe((value) => {
       magneticHeading = (Math.atan2(value.y, value.x) * 180) / Math.PI;
     }, () => { magneticHeading = 0; });
+    const updateMotionReadiness = (now: number) => {
+      const validUntil = Math.min(lastAccelerationAt, lastRotationAt) + AUTO_CAPTURE_SAMPLE_MAX_AGE_MS;
+      const steady = now < validUntil &&
+        rotationRate <= AUTO_CAPTURE_ROTATION_RATE &&
+        accelerationChange <= AUTO_CAPTURE_ACCELERATION_CHANGE;
+      motionSteadyUntil.current = steady ? validUntil : 0;
+      return steady;
+    };
     const gyroscopeSub = gyroscope.subscribe(({ x, y, z }) => {
       const now = Date.now();
       rotationRate = Math.hypot(x, y, z);
-      if (!(rotationRate <= AUTO_CAPTURE_ROTATION_RATE) ||
-          now - lastRotationAt > AUTO_CAPTURE_SAMPLE_MAX_AGE_MS) {
-        steadySince = undefined;
-        motionSteadyUntil.current = 0;
-        setAlignment(current => current.isMotionSteady
-          ? { ...current, isMotionSteady: false }
-          : current);
-      }
       lastRotationAt = now;
+      const isMotionSteady = updateMotionReadiness(now);
+      setAlignment(current => current.isMotionSteady === isMotionSteady
+        ? current : { ...current, isMotionSteady });
     }, () => {
-      rotationRate = 0;
       lastRotationAt = 0;
-      steadySince = undefined;
       motionSteadyUntil.current = 0;
       setAlignment(current => ({ ...current, isMotionSteady: false }));
     });
     const accelerometerSub = accelerometer.subscribe((sample) => {
       if (!Number.isFinite(Math.hypot(sample.x, sample.y, sample.z))) return;
       const now = Date.now();
-      const accelerationChange = previousAcceleration
+      accelerationChange = previousAcceleration &&
+          now - lastAccelerationAt < AUTO_CAPTURE_SAMPLE_MAX_AGE_MS
         ? Math.hypot(sample.x - previousAcceleration.x, sample.y - previousAcceleration.y,
             sample.z - previousAcceleration.z)
         : Infinity;
-      if (now - lastAccelerationAt <= AUTO_CAPTURE_SAMPLE_MAX_AGE_MS &&
-          now - lastRotationAt <= AUTO_CAPTURE_SAMPLE_MAX_AGE_MS &&
-          rotationRate <= AUTO_CAPTURE_ROTATION_RATE &&
-          accelerationChange <= AUTO_CAPTURE_ACCELERATION_CHANGE) {
-        steadySince ??= now;
-      } else {
-        steadySince = undefined;
-      }
       previousAcceleration = sample;
       lastAccelerationAt = now;
+      const isMotionSteady = updateMotionReadiness(now);
       const weight = rotationRate > STABLE_ROTATION_RATE ? 0.5 : 0.22;
       gravity = gravity ? {
         x: gravity.x + weight * (sample.x - gravity.x),
@@ -146,8 +140,6 @@ export function useAlignment(
           ? 'down'
           : 'up';
 
-      const isMotionSteady = steadySince !== undefined && now - steadySince >= AUTO_CAPTURE_STEADY_MS;
-      motionSteadyUntil.current = isMotionSteady ? Math.min(now, lastRotationAt) + AUTO_CAPTURE_SAMPLE_MAX_AGE_MS : 0;
       setAlignment({
         roll,
         pitch,

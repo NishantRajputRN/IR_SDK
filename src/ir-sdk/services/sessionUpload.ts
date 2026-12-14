@@ -448,8 +448,12 @@ async function removeCompetitorJob(id: string) {
   );
 }
 
-async function ensureUploadExif(uri: string): Promise<void> {
-  const tag = await IrSdk.ensureExifOrientation(uri, 'preserve', 0, 0);
+async function ensureUploadExif(uri: string, image?: AuditResult): Promise<void> {
+  const metadata = image?.captureMetadata;
+  const expectedOrientation = metadata?.deferExifOrientation ? image?.orientation : undefined;
+  const tag = expectedOrientation && metadata
+    ? await IrSdk.ensureExifOrientation(uri, expectedOrientation, metadata.width, metadata.height)
+    : await IrSdk.ensureExifOrientation(uri, 'preserve', 0, 0);
   if (!Number.isInteger(tag) || tag < 1 || tag > 8) {
     throw new Error('Unable to verify JPEG EXIF orientation before upload.');
   }
@@ -759,21 +763,17 @@ async function registerPanorama(sessionId: string, objectKey: string) {
   }
 }
 
-async function uploadPanorama(uris: string[], target: UploadTarget) {
-  const { combinedImagePath } = await imageProcessing.stitchImages(uris, SHELF_PANORAMA_MIN_OVERLAP_PERCENT);
-  try {
-    await ensureUploadExif(combinedImagePath);
-    const image = await sdkFetch(combinedImagePath);
-    if (!image.ok) throw new Error('Unable to read the panorama image.');
-    const response = await sdkFetch(target.upload_url, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'image/jpeg' },
-      body: await image.blob(),
-    });
-    if (!response.ok) throw new Error(`Uploading panorama failed with HTTP ${response.status}.`);
-  } finally {
-    if (uris.length > 1) await IrSdk.deleteFile(combinedImagePath).catch(() => {});
-  }
+async function uploadPanorama(uris: string[], target: UploadTarget, orientation?: CaptureOrientation) {
+  const { combinedImagePath } = await imageProcessing.stitchImages(uris, SHELF_PANORAMA_MIN_OVERLAP_PERCENT, orientation);
+  await ensureUploadExif(combinedImagePath);
+  const image = await sdkFetch(combinedImagePath);
+  if (!image.ok) throw new Error('Unable to read the panorama image.');
+  const response = await sdkFetch(target.upload_url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'image/jpeg' },
+    body: await image.blob(),
+  });
+  if (!response.ok) throw new Error(`Uploading panorama failed with HTTP ${response.status}.`);
 }
 
 async function processJob(job: StoredSessionUpload, showNotification = false): Promise<string[]> {
@@ -857,7 +857,7 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
             const image = job.images[index];
             if (!image) throw new Error(`Local image ${index + 1} is missing.`);
 
-            await ensureUploadExif(image.imageUri);
+            await ensureUploadExif(image.imageUri, image);
             const imageResponse = await sdkFetch(image.imageUri);
             if (!imageResponse.ok) {
               throw new Error(`Unable to read local image ${index + 1}.`);
@@ -892,7 +892,7 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
 
       const panoramaTarget = batch.uploads[job.images.length];
       if (job.panoramaSourceUris && panoramaTarget && !uploadedKeys.has(panoramaTarget.object_key)) {
-        await uploadPanorama(job.panoramaSourceUris, panoramaTarget);
+        await uploadPanorama(job.panoramaSourceUris, panoramaTarget, job.images[0]?.orientation ?? job.options.capture_orientation);
         await checkpointUpload(panoramaTarget.object_key);
       }
 

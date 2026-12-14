@@ -1,7 +1,8 @@
-import { NativeModules } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 import IrSdk from '../../NativeIrSdk';
 import type {
   BlurResult,
+  CaptureOrientation,
   CropRect,
   ShelfDetection,
   ShelfPoint,
@@ -13,7 +14,8 @@ type ImageProcessingModule = {
   detectShelf(uri: string): Promise<ShelfDetection>;
   stitchImages(
     uris: string[],
-    minOverlapPercent?: number
+    minOverlapPercent?: number,
+    orientation?: CaptureOrientation
   ): Promise<StitchResult>;
 };
 
@@ -94,9 +96,12 @@ const fallback: ImageProcessingModule = {
       confidence: 0,
     };
   },
-  stitchImages: async (uris, minOverlapPercent = 25) => {
+  stitchImages: async (uris, minOverlapPercent = 25, orientation) => {
     if (uris.length === 1) {
       return { combinedImagePath: uris[0] || '', overlapResults: [] };
+    }
+    if (Platform.OS === 'android' && orientation && typeof IrSdk.stitchImagesWithOrientation === 'function') {
+      return IrSdk.stitchImagesWithOrientation(uris, minOverlapPercent, orientation);
     }
     if (typeof irSdk.stitchImages !== 'function') {
       throw new Error(
@@ -107,7 +112,7 @@ const fallback: ImageProcessingModule = {
   },
 };
 /** Platform bridge. Individual fallbacks keep partially linked native builds safe. */
-export const SHELF_GHOST_GUIDE_PERCENT = 40;
+export const SHELF_GHOST_GUIDE_PERCENT = 25;
 // Scale the previous 15% minimum at a 40% guide, respecting the native 10% floor.
 export const SHELF_PANORAMA_MIN_OVERLAP_PERCENT = Math.max(10, Math.round(SHELF_GHOST_GUIDE_PERCENT * 15 / 40));
 export const SHELF_MAX_LIVE_OVERLAP_PERCENT = SHELF_GHOST_GUIDE_PERCENT + 18;

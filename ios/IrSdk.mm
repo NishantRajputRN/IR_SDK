@@ -2,6 +2,7 @@
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
 #import <UIKit/UIKit.h>
+#import <React/RCTUtils.h>
 #include <vector>
 
 struct IRStitchPixels {
@@ -463,15 +464,83 @@ static NSDictionary *IRFindHorizontalOverlap(
   }
 }
 
+- (void)shareCameraLogs:(NSString *)report
+               resolve:(RCTPromiseResolveBlock)resolve
+                reject:(RCTPromiseRejectBlock)reject
+{
+  NSURL *temporary = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+  NSURL *folder = [temporary URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+  NSURL *file = [folder URLByAppendingPathComponent:@"logs.txt"];
+  NSFileManager *files = NSFileManager.defaultManager;
+  NSError *error = nil;
+  if (![files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:&error] ||
+      ![report writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+    [files removeItemAtURL:folder error:nil];
+    reject(@"E_SHARE_CAMERA_LOGS", @"Could not prepare camera logs.", error);
+    return;
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    UIViewController *presenter = RCTPresentedViewController();
+    if (!presenter) {
+      [files removeItemAtURL:folder error:nil];
+      reject(@"E_SHARE_CAMERA_LOGS", @"Camera screen is unavailable.", nil);
+      return;
+    }
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file]
+                                                                       applicationActivities:nil];
+    share.popoverPresentationController.sourceView = presenter.view;
+    share.popoverPresentationController.sourceRect = presenter.view.bounds;
+    share.completionWithItemsHandler = ^(UIActivityType activityType, BOOL completed, NSArray *items, NSError *activityError) {
+      [files removeItemAtURL:folder error:nil];
+    };
+    [presenter presentViewController:share animated:YES completion:^{ resolve(nil); }];
+  });
+}
+
 - (void)checkShelfOverlap:(NSString *)referenceUri
                  imageUri:(NSString *)imageUri
                 direction:(NSString *)direction
            minimumOverlap:(double)minimumOverlap
-                     live:(BOOL)live
+     usePreviewResolution:(BOOL)usePreviewResolution
+      allowFullPointRetry:(BOOL)allowFullPointRetry
                   resolve:(RCTPromiseResolveBlock)resolve
                    reject:(RCTPromiseRejectBlock)reject
 {
   reject(@"E_SHELF_OVERLAP", @"Live shelf alignment is available on Android.", nil);
+}
+
+- (void)checkLiveShelfPixels:(NSString *)referenceUri
+                  direction:(NSString *)direction
+             minimumOverlap:(double)minimumOverlap
+                     pixels:(NSString *)pixels
+                      width:(double)width
+                     height:(double)height
+                   stronger:(BOOL)stronger
+                    resolve:(RCTPromiseResolveBlock)resolve
+                     reject:(RCTPromiseRejectBlock)reject
+{
+  reject(@"E_SHELF_OVERLAP", @"Live shelf alignment is available on Android.", nil);
+}
+
+- (void)checkSavedShelfOverlap:(NSString *)referenceUri
+                 imageUri:(NSString *)imageUri
+                direction:(NSString *)direction
+           minimumOverlap:(double)minimumOverlap
+     usePreviewResolution:(BOOL)usePreviewResolution
+             previewAspect:(double)previewAspect
+                  resolve:(RCTPromiseResolveBlock)resolve
+                   reject:(RCTPromiseRejectBlock)reject
+{
+  reject(@"E_SHELF_OVERLAP", @"Live shelf alignment is available on Android.", nil);
+}
+
+- (void)stitchImagesWithOrientation:(NSArray<NSString *> *)uris
+                  minOverlapPercent:(double)minOverlapPercent
+                        orientation:(NSString *)orientation
+                            resolve:(RCTPromiseResolveBlock)resolve
+                             reject:(RCTPromiseRejectBlock)reject
+{
+  [self stitchImages:uris minOverlapPercent:minOverlapPercent resolve:resolve reject:reject];
 }
 
 - (void)stitchImages:(NSArray<NSString *> *)uris

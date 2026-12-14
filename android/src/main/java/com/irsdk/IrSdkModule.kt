@@ -1,6 +1,8 @@
 package com.irsdk
 
+import android.content.ClipData
 import android.content.ContentValues
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Bitmap
 import android.graphics.Matrix
@@ -8,6 +10,7 @@ import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactApplicationContext
@@ -20,13 +23,34 @@ import java.util.concurrent.Executors
 class IrSdkModule(reactContext: ReactApplicationContext) :
   NativeIrSdkSpec(reactContext) {
 
+  private data class CaptureReference(
+    val source: StitchInput, val target: StitchInput, val direction: String, val scale: Int,
+    val overlap: ShelfPanorama.Overlap
+  )
+  private data class StitchInput(val path: String, val size: Long, val modifiedAt: Long)
+  private fun stitchInput(path: String): StitchInput {
+    val file = File(path)
+    return StitchInput(path, file.length(), file.lastModified())
+  }
+  private data class CachedPanorama(
+    val inputs: List<StitchInput>,
+    val minimumOverlap: Double,
+    val orientation: String?,
+    val file: File,
+    val matches: List<ShelfPanorama.Match>
+  )
+  private val overlapGeneration = java.util.concurrent.atomic.AtomicLong()
+  private val captureReferences = LinkedHashMap<String, CaptureReference>()
+  // Accessed on panoramaExecutor, which also serializes simultaneous requests.
+  private var cachedPanorama: CachedPanorama? = null
+
   /**
    * Vision Camera may store the sensor pixels unrotated and describe the
    * intended display rotation in EXIF. BitmapFactory ignores that metadata.
    * Normalize it before processing because a newly encoded crop no longer
    * carries the source EXIF orientation.
    */
-  private fun decodeOrientedBitmap(path: String, maxEdge: Int? = null): Bitmap {
+  private fun decodeOrientedBitmap(path: String, maxEdge: Int? = null, orientationOverride: Int? = null): Bitmap {
     val options = BitmapFactory.Options()
     if (maxEdge != null) {
       options.inJustDecodeBounds = true
@@ -38,14 +62,7 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     }
     val source = BitmapFactory.decodeFile(path, options)
       ?: throw IllegalArgumentException("Unable to decode image")
-    val orientation = try {
-      ExifInterface(path).getAttributeInt(
-        ExifInterface.TAG_ORIENTATION,
-        ExifInterface.ORIENTATION_NORMAL
-      )
-    } catch (_: Exception) {
-      ExifInterface.ORIENTATION_NORMAL
-    }
+    val orientation = orientationOverride ?: readExifOrientation(path)
     val matrix = Matrix()
     when (orientation) {
       ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
@@ -74,6 +91,24 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     )
     if (normalized !== source) source.recycle()
     return normalized
+  }
+
+  private fun readExifOrientation(path: String): Int = try {
+    ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+  } catch (_: Exception) {
+    ExifInterface.ORIENTATION_NORMAL
+  }
+
+  private fun resolveOrientation(tag: Int, width: Int, height: Int, landscape: Boolean): Int {
+    val pixelsAreLandscape = width > height
+    val validTag = tag in ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270
+    val swapsDimensions = tag in ExifInterface.ORIENTATION_TRANSPOSE..ExifInterface.ORIENTATION_ROTATE_270
+    if (validTag && (pixelsAreLandscape != swapsDimensions) == landscape) return tag
+    return when {
+      pixelsAreLandscape == landscape -> ExifInterface.ORIENTATION_NORMAL
+      pixelsAreLandscape -> ExifInterface.ORIENTATION_ROTATE_270
+      else -> ExifInterface.ORIENTATION_ROTATE_90
+    }
   }
 
   override fun multiply(a: Double, b: Double): Double {
@@ -122,25 +157,9 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
       require(bounds.outWidth > 0 && bounds.outHeight > 0) {
         "Unable to read captured JPEG dimensions"
       }
-      val pixelsAreLandscape = bounds.outWidth > bounds.outHeight
-      val currentTagIsValid = currentOrientation in
-        ExifInterface.ORIENTATION_NORMAL..ExifInterface.ORIENTATION_ROTATE_270
-      val currentTagSwapsDimensions = currentOrientation in
-        ExifInterface.ORIENTATION_TRANSPOSE..ExifInterface.ORIENTATION_ROTATE_270
-      val currentDisplaysLandscape = pixelsAreLandscape != currentTagSwapsDimensions
-      val currentMatchesExpected = currentTagIsValid &&
-        currentDisplaysLandscape == (normalizedExpectedOrientation == "landscape")
-      val resolvedOrientation = if (currentMatchesExpected) {
-        currentOrientation
-      } else {
-        when {
-          pixelsAreLandscape && normalizedExpectedOrientation == "landscape" ->
-            ExifInterface.ORIENTATION_NORMAL
-          pixelsAreLandscape -> ExifInterface.ORIENTATION_ROTATE_270
-          normalizedExpectedOrientation == "portrait" -> ExifInterface.ORIENTATION_NORMAL
-          else -> ExifInterface.ORIENTATION_ROTATE_90
-        }
-      }
+      val resolvedOrientation = resolveOrientation(
+        currentOrientation, bounds.outWidth, bounds.outHeight, normalizedExpectedOrientation == "landscape"
+      )
 
       // Persist an explicit tag even when the vendor reports a default value.
       exif.setAttribute(ExifInterface.TAG_ORIENTATION, resolvedOrientation.toString())
@@ -432,22 +451,135 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  override fun shareCameraLogs(report: String, promise: Promise) {
+    try {
+      val context = reactApplicationContext
+      val cache = File(context.cacheDir, "ir-sdk-camera-logs")
+      val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+      cache.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
+      val folder = File(cache, UUID.randomUUID().toString())
+      check(folder.mkdirs()) { "Could not prepare camera logs." }
+      val file = File(folder, "logs.txt")
+      file.writeText(report)
+      val uri = FileProvider.getUriForFile(context, "${context.packageName}.irsdk.camera-logs", file)
+      val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newUri(context.contentResolver, file.name, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      com.facebook.react.bridge.UiThreadUtil.runOnUiThread {
+        try {
+          val chooser = Intent.createChooser(send, "Share camera logs").apply {
+            clipData = send.clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          }
+          val activity = context.currentActivity
+          if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            activity.startActivity(chooser)
+          } else {
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(chooser)
+          }
+          promise.resolve(null)
+        } catch (error: Exception) {
+          promise.reject("E_SHARE_CAMERA_LOGS", error.message, error)
+        }
+      }
+    } catch (error: Exception) {
+      promise.reject("E_SHARE_CAMERA_LOGS", error.message, error)
+    }
+  }
+
   override fun checkShelfOverlap(
     referenceUri: String, imageUri: String, direction: String,
-    minimumOverlap: Double, live: Boolean, promise: Promise
+    minimumOverlap: Double, usePreviewResolution: Boolean, allowFullPointRetry: Boolean, promise: Promise
   ) {
+    checkShelfOverlapInternal(referenceUri, imageUri, direction, minimumOverlap, usePreviewResolution,
+      allowFullPointRetry, 0.0, promise)
+  }
+
+  override fun checkSavedShelfOverlap(
+    referenceUri: String, imageUri: String, direction: String,
+    minimumOverlap: Double, usePreviewResolution: Boolean, previewAspect: Double, promise: Promise
+  ) {
+    checkShelfOverlapInternal(referenceUri, imageUri, direction, minimumOverlap, usePreviewResolution,
+      true, previewAspect, promise)
+  }
+
+  override fun checkLiveShelfPixels(
+    referenceUri: String, direction: String, minimumOverlap: Double, pixels: String,
+    width: Double, height: Double, stronger: Boolean, promise: Promise
+  ) {
+    checkShelfOverlapInternal(referenceUri, "", direction, minimumOverlap, true, false, 0.0,
+      promise, stronger) {
+      require(width.isFinite() && height.isFinite() && width in 1.0..640.0 && height in 1.0..640.0 &&
+        width == width.toInt().toDouble() && height == height.toInt().toDouble()) { "Invalid preview size" }
+      val count = width.toInt() * height.toInt()
+      require(pixels.length == (count + 2) / 3 * 4) { "Invalid preview payload" }
+      val gray = android.util.Base64.decode(pixels, android.util.Base64.NO_WRAP)
+      require(gray.size == count) { "Invalid preview pixel count" }
+      val colors = IntArray(count) { index -> (gray[index].toInt() and 255) * 0x010101 or (0xff shl 24) }
+      val bitmap = Bitmap.createBitmap(colors, width.toInt(), height.toInt(), Bitmap.Config.ARGB_8888)
+      val scale = 800.0 / maxOf(width, height)
+      val scaled = Bitmap.createScaledBitmap(bitmap,
+        kotlin.math.round(width * scale).toInt().coerceAtLeast(1),
+        kotlin.math.round(height * scale).toInt().coerceAtLeast(1), true)
+      if (scaled !== bitmap) bitmap.recycle()
+      scaled
+    }
+  }
+
+  private fun checkShelfOverlapInternal(
+    referenceUri: String, imageUri: String, direction: String, minimumOverlap: Double,
+    usePreviewResolution: Boolean, saved: Boolean, previewAspect: Double, promise: Promise,
+    stronger: Boolean = false, liveBitmap: (() -> Bitmap)? = null
+  ) {
+    val generation = if (saved) overlapGeneration.incrementAndGet() else overlapGeneration.get()
+    val queuedAt = android.os.SystemClock.elapsedRealtime()
     overlapExecutor.execute {
+      val startedAt = android.os.SystemClock.elapsedRealtime()
       try {
+        if (!saved && generation != overlapGeneration.get()) {
+          promise.resolve(Arguments.createMap().apply {
+            putBoolean("matches", false)
+            putDouble("overlapPercent", 0.0)
+            putDouble("drift", 0.0)
+            putArray("diagnostics", Arguments.createArray().apply { pushString("Skipped pending live check for saved photo") })
+          })
+          return@execute
+        }
         ensureShelfVisionReady()
-        val maxSize = if (live) 800 else 1200
-        val overlap = ShelfPanorama.checkPair(referenceUri, direction, minimumOverlap, maxSize) { reference ->
+        val maxSize = if (usePreviewResolution) 800 else 1200
+        val diagnostics = mutableListOf<String>()
+        fun check(aspect: Double, retry: Boolean) = ShelfPanorama.checkPair(
+          reactApplicationContext, referenceUri, direction, minimumOverlap, maxSize, retry, !saved, diagnostics::add, stronger
+        ) { reference ->
+          if (!reference && liveBitmap != null) return@checkPair liveBitmap()
           val uri = if (reference) referenceUri else imageUri
-          decodeOrientedBitmap(uri.removePrefix("file://"), maxSize)
+          val bitmap = decodeOrientedBitmap(uri.removePrefix("file://"), maxSize)
+          if (reference || aspect <= 0.0) bitmap else centerCropForOverlap(bitmap, aspect)
+        }
+        val framed = if (saved && usePreviewResolution && previewAspect.isFinite() && previewAspect > 0.0) {
+          diagnostics.add("Saved photo: matching live center framing aspect=$previewAspect")
+          check(previewAspect, false)
+        } else null
+        val overlap = framed ?: check(0.0, saved)
+        if (overlap != null && saved && framed == null) synchronized(captureReferences) {
+          val imagePath = imageUri.removePrefix("file://")
+          captureReferences.remove(imagePath)
+          captureReferences[imagePath] = CaptureReference(
+            stitchInput(imagePath), stitchInput(referenceUri.removePrefix("file://")), direction, maxSize, overlap
+          )
+          if (captureReferences.size > 128) captureReferences.remove(captureReferences.keys.first())
         }
         promise.resolve(Arguments.createMap().apply {
           putBoolean("matches", overlap != null)
           putDouble("overlapPercent", overlap?.percent ?: 0.0)
           putDouble("drift", overlap?.drift ?: 0.0)
+          putDouble("nativeQueueMs", (startedAt - queuedAt).toDouble())
+          putDouble("nativeWorkMs", (android.os.SystemClock.elapsedRealtime() - startedAt).toDouble())
+          putArray("diagnostics", Arguments.createArray().apply { diagnostics.forEach { pushString(it) } })
         })
       } catch (error: Exception) {
         promise.reject("E_SHELF_OVERLAP", error.message, error)
@@ -457,10 +589,24 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  private fun centerCropForOverlap(bitmap: Bitmap, aspect: Double): Bitmap {
+    val width = minOf(bitmap.width, kotlin.math.round(bitmap.height * aspect).toInt()).coerceAtLeast(1)
+    val height = minOf(bitmap.height, kotlin.math.round(bitmap.width / aspect).toInt()).coerceAtLeast(1)
+    val cropped = Bitmap.createBitmap(bitmap, (bitmap.width - width) / 2, (bitmap.height - height) / 2, width, height)
+    if (cropped !== bitmap) bitmap.recycle()
+    return cropped
+  }
+
   override fun stitchImages(
-    uris: com.facebook.react.bridge.ReadableArray,
-    minOverlapPercent: Double,
-    promise: Promise
+    uris: com.facebook.react.bridge.ReadableArray, minOverlapPercent: Double, promise: Promise
+  ) = stitchImagesInternal(uris, minOverlapPercent, null, promise)
+
+  override fun stitchImagesWithOrientation(
+    uris: com.facebook.react.bridge.ReadableArray, minOverlapPercent: Double, orientation: String, promise: Promise
+  ) = stitchImagesInternal(uris, minOverlapPercent, orientation, promise)
+
+  private fun stitchImagesInternal(
+    uris: com.facebook.react.bridge.ReadableArray, minOverlapPercent: Double, orientation: String?, promise: Promise
   ) {
     try {
       val paths = (0 until uris.size()).map { index ->
@@ -470,40 +616,53 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
       require(paths.isNotEmpty()) { "At least one image is required" }
       panoramaExecutor.execute {
         try {
+          val minimumOverlap = minOverlapPercent.coerceIn(10.0, 70.0)
+          val inputs = paths.map(::stitchInput)
+          cachedPanorama?.takeIf {
+            it.inputs == inputs && it.minimumOverlap == minimumOverlap &&
+              it.orientation == orientation && it.file.length() > 0
+          }?.let {
+            android.util.Log.d("IRShelfPanorama", "Reusing panorama for ${paths.size} photos")
+            resolvePanorama(it, promise)
+            return@execute
+          }
           ensureShelfVisionReady()
-          // OpenPano is tuned for shelf captures. Other thresholds retain
-          // the existing stitcher, which enforces the requested minimum.
-          val panorama = if (minOverlapPercent == 15.0) {
-            try {
-              OpenPano.stitch(reactApplicationContext.cacheDir, paths.size) {
-                decodeOrientedBitmap(paths[it], 1200)
-              }
-            } catch (error: Exception) {
-              android.util.Log.w(NAME, "OpenPano failed; trying shelf stitcher", error)
-              null
-            } catch (error: LinkageError) {
-              android.util.Log.w(NAME, "OpenPano unavailable; trying shelf stitcher", error)
-              null
+          val indices = paths.withIndex().associate { it.value to it.index }
+          val overrides = paths.map { path ->
+            if (orientation == null) return@map null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            val tag = readExifOrientation(path)
+            val resolved = resolveOrientation(tag, bounds.outWidth, bounds.outHeight, orientation == "landscape")
+            resolved.takeIf { it != tag }
+          }
+          val hints = synchronized(captureReferences) {
+            paths.mapIndexedNotNull { index, path ->
+              val reference = captureReferences[path] ?: return@mapIndexedNotNull null
+              val previous = indices[reference.target.path] ?: return@mapIndexedNotNull null
+              if (inputs[index] != reference.source || inputs[previous] != reference.target ||
+                overrides[index] != null || overrides[previous] != null) return@mapIndexedNotNull null
+              index to ShelfPanorama.CaptureHint(previous, reference.direction, reference.scale, reference.overlap)
+            }.toMap()
+          }
+          val result = try {
+            ShelfPanorama.stitch(reactApplicationContext, paths.size, minimumOverlap, hints = hints) {
+              decodeOrientedBitmap(paths[it], 1200, overrides[it])
             }
-          } else null
-          val result = if (panorama != null) {
-            android.util.Log.i(NAME, "Shelf panorama stitched with OpenPano")
-            ShelfPanorama.Result(panorama, emptyList())
-          } else {
-            val minimumOverlap = minOverlapPercent.coerceIn(10.0, 70.0)
-            try {
-              ShelfPanorama.stitch(paths.size, minimumOverlap) {
-                decodeOrientedBitmap(paths[it], 1200)
-              }
-            } catch (_: ShelfPanorama.InsufficientOverlap) {
-              // Retry at the same feature scale used by live overlap validation.
-              ShelfPanorama.stitch(paths.size, minimumOverlap, maxSize = 800) {
-                decodeOrientedBitmap(paths[it], 800)
-              }
+          } catch (_: ShelfPanorama.InsufficientOverlap) {
+            // Retry at the same feature scale used by live overlap validation.
+            ShelfPanorama.stitch(reactApplicationContext, paths.size, minimumOverlap, maxSize = 800, hints = hints) {
+              decodeOrientedBitmap(paths[it], 800, overrides[it])
             }
           }
-          val outputFile = File(reactApplicationContext.cacheDir, "ir-stitched-${UUID.randomUUID()}.jpg")
+          val outputDir = File(reactApplicationContext.cacheDir, "ir-panoramas")
+          val outputFile = File(outputDir, "ir-stitched-${UUID.randomUUID()}.jpg")
           try {
+            check(outputDir.isDirectory || outputDir.mkdirs()) { "Could not prepare the panorama cache." }
+            val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            outputDir.listFiles()?.forEach { file ->
+              if (file.isFile && file.lastModified() < cutoff) file.delete()
+            }
             FileOutputStream(outputFile).use { stream ->
               check(result.bitmap.compress(Bitmap.CompressFormat.JPEG, 92, stream)) {
                 "Could not save the shelf panorama."
@@ -517,19 +676,9 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
             result.bitmap.recycle()
           }
 
-          val overlapResults = Arguments.createArray()
-          result.matches.forEach { match ->
-            overlapResults.pushMap(Arguments.createMap().apply {
-              putInt("first", match.first)
-              putInt("second", match.second)
-              putDouble("overlapPercent", match.overlap)
-              putDouble("confidence", match.confidence)
-            })
-          }
-          promise.resolve(Arguments.createMap().apply {
-            putString("combinedImagePath", "file://${outputFile.absolutePath}")
-            putArray("overlapResults", overlapResults)
-          })
+          val panorama = CachedPanorama(inputs, minimumOverlap, orientation, outputFile, result.matches)
+          cachedPanorama = panorama
+          resolvePanorama(panorama, promise)
         } catch (error: Exception) {
           promise.reject("E_IMAGE_STITCH", error.message, error)
         } catch (error: LinkageError) {
@@ -539,6 +688,22 @@ class IrSdkModule(reactContext: ReactApplicationContext) :
     } catch (error: Exception) {
       promise.reject("E_IMAGE_STITCH", error.message, error)
     }
+  }
+
+  private fun resolvePanorama(panorama: CachedPanorama, promise: Promise) {
+    val overlapResults = Arguments.createArray()
+    panorama.matches.forEach { match ->
+      overlapResults.pushMap(Arguments.createMap().apply {
+        putInt("first", match.first)
+        putInt("second", match.second)
+        putDouble("overlapPercent", match.overlap)
+        putDouble("confidence", match.confidence)
+      })
+    }
+    promise.resolve(Arguments.createMap().apply {
+      putString("combinedImagePath", "file://${panorama.file.absolutePath}")
+      putArray("overlapResults", overlapResults)
+    })
   }
 
   private fun ensureShelfVisionReady() {

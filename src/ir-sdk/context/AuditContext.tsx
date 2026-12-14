@@ -39,6 +39,7 @@ export type AuditResult = {
     height: number;
     zoomLevel: number;
     duplicateFingerprint?: string;
+    deferExifOrientation?: boolean;
     landscapePitchBaseline?: number;
     direction?: CaptureDirection;
     position?: CapturePosition;

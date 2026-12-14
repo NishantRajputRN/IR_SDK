@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   AppState,
   Platform,
+  Share,
   Animated,
   Image,
   Pressable,
@@ -24,7 +25,6 @@ import Orientation, { OrientationType } from 'react-native-orientation-locker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import NativeIrSdk from '../../NativeIrSdk';
 import {
-  imageProcessing,
   SHELF_GHOST_GUIDE_PERCENT as ghostPercent,
   SHELF_MAX_LIVE_OVERLAP_PERCENT,
   SHELF_PANORAMA_MIN_OVERLAP_PERCENT,
@@ -59,6 +59,30 @@ function toLocalIsoTimestamp(date: Date) {
   );
 }
 
+const ENABLE_SHELF_BLUR_AND_DUPLICATE_CHECKS = false;
+const MIN_AUTO_CAPTURE_OVERLAP_PERCENT = 20;
+
+function encodePreviewPixels(pixels: Uint8Array): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let encoded = '';
+  for (let i = 0; i < pixels.length; i += 3) {
+    const a = pixels[i]!;
+    const hasB = i + 1 < pixels.length;
+    const hasC = i + 2 < pixels.length;
+    const b = hasB ? pixels[i + 1]! : 0;
+    const c = hasC ? pixels[i + 2]! : 0;
+    encoded += alphabet.charAt(a >> 2) + alphabet.charAt(((a & 3) << 4) | (b >> 4)) +
+      (hasB ? alphabet.charAt(((b & 15) << 2) | (c >> 6)) : '=') +
+      (hasC ? alphabet.charAt(c & 63) : '=');
+  }
+  return encoded;
+}
+
+function cameraErrorSummary(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/(?:https?:\/\/|file:\/\/|content:\/\/|\/data\/|\/storage\/|\/var\/)\S+/gi, '[location]').slice(0, 700);
+}
+
 export function CameraScreen() {
   const insets = useSafeAreaInsets();
   const {
@@ -91,15 +115,20 @@ export function CameraScreen() {
   const [cameraReady, setCameraReady] = useState(false);
   const [livePreviewResolution, setLivePreviewResolution] = useState<{ width: number; height: number }>();
   const cameraEvents = useRef<Array<{ time: string; event: string; details?: unknown }>>([]);
+  const recentLiveChecks = useRef<typeof cameraEvents.current>([]);
   const recordCameraEvent = (event: string, details?: unknown) => {
-    cameraEvents.current = [...cameraEvents.current.slice(-29), {
-      time: new Date().toISOString(), event, details,
-    }];
+    const buffer = event.startsWith('live-overlap') ? recentLiveChecks : cameraEvents;
+    buffer.current.push({ time: new Date().toISOString(), event, details });
+    if (buffer.current.length > (buffer === recentLiveChecks ? 16 : 100)) buffer.current.shift();
   };
+  const [appState, setAppState] = useState(AppState.currentState);
+  const cameraInForeground = appState == null || appState === 'active';
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
+      setAppState(state);
       recordCameraEvent('app-state', state);
     });
+    setAppState(AppState.currentState);
     return () => subscription.remove();
   }, []);
 
@@ -145,6 +174,28 @@ export function CameraScreen() {
   useEffect(() => () => {
     if (retryTimer.current) clearTimeout(retryTimer.current);
   }, []);
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !hasPermission || !device ||
+        loadedCompatibilityKey !== compatibilityKey || !cameraInForeground || uploading || cameraReady) return;
+
+    // Some devices stall opening without sending a native stream error.
+    const timeout = setTimeout(() => {
+      if (retryPending.current || AppState.currentState === 'background' || AppState.currentState === 'inactive') return;
+      recordCameraEvent('camera-startup-timeout', { cameraAttempt, qualityPrioritization });
+      if (qualityPrioritization === 'speed') {
+        setError('Restarting camera…');
+        setBalancedFallback(true);
+      } else if (cameraAttempt < 2) {
+        setError('Restarting camera…');
+        setCameraAttempt(attempt => Math.min(attempt + 1, 2));
+      } else {
+        setError('Camera could not start. Close the camera and open it again.');
+      }
+    }, 6000);
+    return () => clearTimeout(timeout);
+  }, [hasPermission, device?.id, loadedCompatibilityKey, compatibilityKey, cameraInForeground,
+    uploading, cameraReady, qualityPrioritization, cameraAttempt]);
+
   const targetResolution = useMemo(() => {
     const supported = device?.getSupportedResolutions('photo') ?? [];
     const maximumArea = [12_000_000, 3_100_000, 1_000_000][cameraAttempt] ?? 1_000_000;
@@ -192,7 +243,7 @@ export function CameraScreen() {
       : 'portrait';
   const lastCapturedImage = capturedImages[capturedImages.length - 1];
   const alignment = useAlignment(
-    hasPermission,
+    hasPermission && cameraInForeground && !uploading,
     captureOrientation,
     captureOrientation === 'landscape'
       ? lastCapturedImage?.captureMetadata?.landscapePitchBaseline
@@ -239,8 +290,7 @@ export function CameraScreen() {
       ? cameraViewport.height : Math.max(360, height - 227);
   const landscapeControlsWidth = 76;
   const landscapeControlsRight = 20 + insets.right;
-  // Let the preview tuck underneath the control rail to reduce the
-  // black gap next to the shutter while keeping the controls above the image.
+  // Let the preview tuck underneath the control rail while keeping controls above it.
   const landscapeCameraRight =
     landscapeControlsWidth + landscapeControlsRight - 96;
   const measuredLandscapeViewport =
@@ -382,8 +432,6 @@ export function CameraScreen() {
       >
         <Image
           source={{ uri: imageUri }}
-          // Match the camera's centered crop without distorting the captured photo.
-          // Preview streams can have a different aspect ratio on different devices.
           resizeMode="cover"
           style={[styles.overlapGuideImage, ghostImageStyle]}
         />
@@ -501,6 +549,7 @@ export function CameraScreen() {
     landscape: boolean;
     matches: boolean;
     overlapPercent?: number;
+    previewAspect?: number;
     hint: string;
   }>();
 
@@ -512,35 +561,93 @@ export function CameraScreen() {
   useEffect(() => {
     setLiveOverlap(undefined);
     if (!overlapReference || !ghostGuideDirection || !cameraReady || !hasPermission || !device ||
-        busy || wrongOrientation || directionRequired) return;
+        !cameraInForeground || busy || uploading || showUndoDialog || wrongOrientation || directionRequired) return;
 
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
+    let consecutiveMisses = 0;
+    let tryAlternateFraming = false;
+    let strongerFraming: boolean | undefined;
+    let useMemoryFrames = typeof NativeIrSdk.checkLiveShelfPixels === 'function';
     const direction = ghostGuideDirection;
     const reference = overlapReference;
-    const matchFrame = async (frame: Awaited<ReturnType<NonNullable<typeof camera.current>['takeSnapshot']>>) => {
+    const matchFrame = async (frame: Awaited<ReturnType<NonNullable<typeof camera.current>['takeSnapshot']>>, stronger: boolean) => {
+      if (stopped || activeCapture.current !== null) return;
+      const startedAt = performance.now();
+      if (useMemoryFrames) {
+        const scale = Math.min(1, (stronger ? 640 : 480) / Math.max(frame.width, frame.height));
+        const preview = scale < 1
+          ? frame.resize(Math.max(1, Math.round(frame.width * scale)), Math.max(1, Math.round(frame.height * scale)))
+          : frame;
+        let raw: Awaited<ReturnType<typeof preview.toRawPixelDataAsync>> | undefined;
+        try {
+          raw = await preview.toRawPixelDataAsync();
+        } catch (error) {
+          recordCameraEvent('live-overlap-memory-fallback', cameraErrorSummary(error));
+        }
+        if (stopped || activeCapture.current !== null) return;
+        if (raw) {
+          const offsets = raw.pixelFormat === 'unknown' ? undefined : raw.pixelFormat;
+          const stride = raw.buffer.byteLength / raw.height;
+          if (offsets && Number.isInteger(stride) && stride >= raw.width * offsets.length) {
+            const bytes = new Uint8Array(raw.buffer);
+            const red = offsets.indexOf('R');
+            const green = offsets.indexOf('G');
+            const blue = offsets.indexOf('B');
+            const gray = new Uint8Array(raw.width * raw.height);
+            for (let y = 0; y < raw.height; y++) {
+              for (let x = 0; x < raw.width; x++) {
+                const position = y * stride + x * offsets.length;
+                gray[y * raw.width + x] = (77 * bytes[position + red] + 150 * bytes[position + green] +
+                  29 * bytes[position + blue] + 128) >> 8;
+              }
+            }
+            const result = await NativeIrSdk.checkLiveShelfPixels(
+              reference, direction, SHELF_PANORAMA_MIN_OVERLAP_PERCENT,
+              encodePreviewPixels(gray), raw.width, raw.height, stronger
+            );
+            recordCameraEvent('live-overlap-match', {
+              direction, width: raw.width, height: raw.height, stronger, transport: 'memory',
+              totalMs: Math.round(performance.now() - startedAt), ...result,
+            });
+            return result;
+          }
+        }
+        useMemoryFrames = false;
+      }
       const scale = Math.min(1, 800 / Math.max(frame.width, frame.height));
       const preview = scale < 1
         ? frame.resize(Math.round(frame.width * scale), Math.round(frame.height * scale))
         : frame;
       const path = await preview.saveToTemporaryFileAsync('jpg', 85);
+      const jpegMs = Math.round(performance.now() - startedAt);
       try {
-        if (stopped) return;
-        return await NativeIrSdk.checkShelfOverlap(
-          reference, path, direction, SHELF_PANORAMA_MIN_OVERLAP_PERCENT, true
+        if (stopped || activeCapture.current !== null) return;
+        const result = await NativeIrSdk.checkShelfOverlap(
+          reference, path, direction, SHELF_PANORAMA_MIN_OVERLAP_PERCENT, true, false
         );
+        recordCameraEvent('live-overlap-match', {
+          direction, width: preview.width, height: preview.height, jpegMs,
+          totalMs: Math.round(performance.now() - startedAt), ...result,
+        });
+        return result;
       } finally {
         await NativeIrSdk.deleteFile(path).catch(() => {});
       }
     };
     const checkOverlap = async () => {
       try {
+        if (stopped || activeCapture.current !== null) return;
         if (AppState.currentState !== 'active' || !camera.current) {
           if (!stopped) setLiveOverlap(undefined);
           return;
         }
+        const snapshotStarted = performance.now();
         const snapshot = await camera.current.takeSnapshot();
-        if (stopped) return;
+        recordCameraEvent('live-overlap-snapshot', {
+          ms: Math.round(performance.now() - snapshotStarted), width: snapshot.width, height: snapshot.height,
+        });
+        if (stopped || activeCapture.current !== null) return;
         const contentWidth = Math.min(snapshot.width, Math.round(snapshot.height * landscapePreviewAspect));
         const contentHeight = Math.min(snapshot.height, Math.round(snapshot.width / landscapePreviewAspect));
         const left = Math.floor((snapshot.width - contentWidth) / 2);
@@ -548,24 +655,37 @@ export function CameraScreen() {
         const canCrop = isLandscape && (contentWidth < snapshot.width || contentHeight < snapshot.height);
         const crop = () => snapshot.crop(left, top, left + contentWidth, top + contentHeight);
         const preferOriginal = preferOriginalLandscapeFrame.current;
-        let result = await matchFrame(canCrop && !preferOriginal ? crop() : snapshot);
-        if (stopped || !result) return;
-        if (!result.matches && canCrop) {
-          const alternate = await matchFrame(preferOriginal ? crop() : snapshot);
-          if (stopped || !alternate) return;
-          if (alternate.matches) {
-            preferOriginalLandscapeFrame.current = !preferOriginal;
-            result = alternate;
-          }
-        }
+        const previousFraming = strongerFraming;
+        const stronger = useMemoryFrames && previousFraming !== undefined;
+        const usingAlternate = canCrop && !stronger && tryAlternateFraming;
+        const usedCrop = canCrop && (stronger ? previousFraming === true : usingAlternate ? preferOriginal : !preferOriginal);
+        const result = await matchFrame(usedCrop ? crop() : snapshot, stronger);
+        if (stopped || activeCapture.current !== null || !result) return;
+
+        // Run at most one match per snapshot. Try the alternate framing on a
+        // fresh frame and remember it only when it produces valid alignment.
+        if (result.matches && canCrop) preferOriginalLandscapeFrame.current = !usedCrop;
+        const borderline = !result.matches && result.diagnostics?.some((line) => {
+          const inliers = /only (\d+)\/(\d+) RANSAC inliers/.exec(line);
+          if (!inliers) return false;
+          const count = Number(inliers[1]);
+          return count >= 9 && count / Number(inliers[2]) >= 0.25;
+        });
+        strongerFraming = useMemoryFrames && !stronger && borderline ? usedCrop : undefined;
+        tryAlternateFraming = canCrop && !result.matches && !usingAlternate && strongerFraming === undefined;
         const tooMuchOverlap = result.overlapPercent > SHELF_MAX_LIVE_OVERLAP_PERCENT;
-        const matches = result.matches && !tooMuchOverlap;
+        const tooLittleForAutoCapture = result.overlapPercent < MIN_AUTO_CAPTURE_OVERLAP_PERCENT;
+        const matches = result.matches && !tooMuchOverlap && !tooLittleForAutoCapture;
+        consecutiveMisses = matches ? 0 : consecutiveMisses + 1;
+        recordCameraEvent('live-overlap-decision', { matches, tooMuchOverlap, tooLittleForAutoCapture, usedCrop, overlapPercent: result.overlapPercent });
         const move = direction === 'down' ? 'Move down' :
           direction === 'left' ? 'Move left' : 'Move right';
         let hint = 'Match a price tag or shelf edge in the guide';
         if (result.matches) {
           if (tooMuchOverlap) {
             hint = move + ' a little more';
+          } else if (tooLittleForAutoCapture) {
+            hint = 'Keep more of the previous shelf in view';
           } else if (Math.abs(result.drift) > 0.12) {
             hint = direction === 'down'
               ? (result.drift > 0 ? 'Move slightly left' : 'Move slightly right')
@@ -577,9 +697,12 @@ export function CameraScreen() {
         if (!stopped) setLiveOverlap({
           reference: overlapReference, direction, landscape: isLandscape, matches, hint,
           overlapPercent: result.matches ? result.overlapPercent : undefined,
+          previewAspect: result.matches && usedCrop ? contentWidth / contentHeight : undefined,
         });
       } catch (error) {
         if (!stopped) {
+          consecutiveMisses++;
+          recordCameraEvent('live-overlap-error', cameraErrorSummary(error));
           console.warn('[IR SDK][Camera] Live overlap check failed', error);
           setLiveOverlap({
             reference: overlapReference, direction, landscape: isLandscape, matches: false,
@@ -587,7 +710,9 @@ export function CameraScreen() {
           });
         }
       } finally {
-        if (!stopped) timer = setTimeout(checkOverlap, 250);
+        if (!stopped && activeCapture.current === null && AppState.currentState === 'active') {
+          timer = setTimeout(checkOverlap, consecutiveMisses >= 3 ? 650 : 250);
+        }
       }
     };
     timer = setTimeout(checkOverlap, 300);
@@ -596,7 +721,7 @@ export function CameraScreen() {
       clearTimeout(timer);
     };
   }, [overlapReference, ghostGuideDirection, isLandscape, cameraReady, hasPermission,
-    device, busy, wrongOrientation, directionRequired, landscapePreviewAspect]);
+    device, cameraInForeground, busy, uploading, showUndoDialog, wrongOrientation, directionRequired, landscapePreviewAspect]);
 
   const currentOverlap = liveOverlap?.reference === overlapReference &&
     liveOverlap?.direction === ghostGuideDirection && liveOverlap?.landscape === isLandscape
@@ -618,11 +743,24 @@ export function CameraScreen() {
   const showAlignedBorder = hasPermission && Boolean(device) && overlapMatches === true;
   const excessiveTilt = enableOrientationGyroValidation &&
     Math.max(Math.abs(alignment.horizontalError), Math.abs(alignment.verticalError)) > 15;
-  const captureDisabled = !hasPermission || !device || !cameraReady || busy || uploading ||
-    wrongOrientation || directionRequired || excessiveTilt;
+  const needsLiveOverlap = Platform.OS === 'android' && metadata.shelfType === 'shelf' &&
+    !isProductFrontBackCapture && capturedImages.length > 0;
+  const overlapPending = needsLiveOverlap && overlapMatches !== true;
+  const captureDisabled = !hasPermission || !device || !cameraReady || !cameraInForeground ||
+    busy || uploading || showUndoDialog || wrongOrientation || directionRequired || excessiveTilt || overlapPending;
 
-  const capture = async () => {
-    if (captureDisabled || AppState.currentState !== 'active') return;
+  useEffect(() => {
+    recordCameraEvent('capture-readiness', {
+      hasPermission, hasDevice: Boolean(device), cameraReady, busy, uploading, wrongOrientation,
+      directionRequired, excessiveTilt, overlapPending, captureDisabled,
+    });
+  }, [hasPermission, device?.id, cameraReady, busy, uploading, wrongOrientation, directionRequired, excessiveTilt, overlapPending, captureDisabled]);
+
+  const capture = async (trigger: 'manual' | 'auto' = 'manual') => {
+    if (captureDisabled || AppState.currentState !== 'active') {
+      recordCameraEvent('capture-blocked', { trigger, captureDisabled, appState: AppState.currentState });
+      return;
+    }
     if (activeCapture.current || duplicateMatchPercent !== undefined) return;
     if (!hasPermission) {
       setError('Allow camera access before capturing.');
@@ -633,6 +771,22 @@ export function CameraScreen() {
       return;
     }
     const shot = Date.now();
+    const startedAt = performance.now();
+    let stageStartedAt = startedAt;
+    let stage = 'captureAndSave';
+    let accepted = false;
+    const durations: Record<string, number> = {};
+    const nextStage = (name: string) => {
+      const now = performance.now();
+      durations[stage] = Math.round(now - stageStartedAt);
+      recordCameraEvent('capture-stage', { shot, stage, ms: durations[stage] });
+      stageStartedAt = now;
+      stage = name;
+    };
+    recordCameraEvent('capture-start', {
+      shot, trigger, captureOrientation, captureDirection, photoCount: capturedImages.length,
+      liveOverlap: currentOverlap?.overlapPercent,
+    });
     activeCapture.current = shot;
     setBusy(true);
     setLiveOverlap(undefined);
@@ -650,74 +804,79 @@ export function CameraScreen() {
       const appTimestamp = toLocalIsoTimestamp(new Date(shot));
       const photo = await captureShelfPhoto(
         photoOutput,
-        canUseFlash && device?.hasFlash ? flash : 'off',
-        captureOrientation
+        canUseFlash && device?.hasFlash ? flash : 'off'
       );
       rejectedPhotoUri = photo.imageUri;
       if (activeCapture.current !== shot) return;
-      // Fingerprint the photo in its final orientation.
-      await ensureCapturedPhotoExifOrientation(
-        photo.imageUri,
-        captureOrientation,
-        photo.width,
-        photo.height
-      );
-      if (activeCapture.current !== shot) return;
-      const references = capturedImages
-        .filter(image => image.imageRole !== 'barcode')
-        .map(image => ({
-          uri: image.imageUri,
-          fingerprint: image.captureMetadata?.duplicateFingerprint,
-        }));
-      if (references.length === 0 && recaptureReferenceUri) {
-        references.push({ uri: recaptureReferenceUri, fingerprint: undefined });
+      recordCameraEvent('photo-saved', { shot, width: photo.width, height: photo.height });
+      const deferExifOrientation = Platform.OS === 'android' && metadata.shelfType === 'shelf' &&
+        !isProductFrontBackCapture && capturedImages.length > 0;
+      if (!deferExifOrientation) {
+        nextStage('exif');
+        await ensureCapturedPhotoExifOrientation(
+          photo.imageUri, captureOrientation, photo.width, photo.height
+        );
+        if (activeCapture.current !== shot) return;
       }
       let duplicateFingerprint: string | undefined;
-      try {
-        duplicateFingerprint = await createImageFingerprint(photo.imageUri);
-      } catch (error) {
-        console.warn('[IR SDK][Camera] Could not check photo for duplicates', error);
+      if (ENABLE_SHELF_BLUR_AND_DUPLICATE_CHECKS ||
+          metadata.shelfType !== 'shelf' || isProductFrontBackCapture) {
+        nextStage('blurAndDuplicates');
+        const references = capturedImages
+          .filter(image => image.imageRole !== 'barcode')
+          .map(image => ({
+            uri: image.imageUri,
+            fingerprint: image.captureMetadata?.duplicateFingerprint,
+          }));
+        if (references.length === 0 && recaptureReferenceUri) {
+          references.push({ uri: recaptureReferenceUri, fingerprint: undefined });
+        }
+        try {
+          duplicateFingerprint = await createImageFingerprint(photo.imageUri);
+        } catch (error) {
+          console.warn('[IR SDK][Camera] Could not check photo for duplicates', error);
+          if (activeCapture.current !== shot) return;
+          if (references.length > 0) {
+            setError('Could not check photo. Please retake.');
+            return;
+          }
+        }
         if (activeCapture.current !== shot) return;
-        if (references.length > 0) {
-          setError('Could not check photo. Please retake.');
+        if (metadata.shelfType === 'shelf' && !isProductFrontBackCapture &&
+            duplicateFingerprint && isSeverelyBlurry(duplicateFingerprint)) {
+          setError('Photo looks blurry. Hold the phone steady and retake.');
           return;
         }
-      }
-      if (activeCapture.current !== shot) return;
-      if (metadata.shelfType === 'shelf' && !isProductFrontBackCapture &&
-          duplicateFingerprint && isSeverelyBlurry(duplicateFingerprint)) {
-        setError('Photo looks blurry. Hold the phone steady and retake.');
-        return;
-      }
-      if (duplicateFingerprint) {
-        const latestReference = references[references.length - 1];
-        for (const reference of references.reverse()) {
-          // Check every shot by fingerprint, and use the model for the most
-          // recent shot or the frame currently used as the overlap guide.
-          if (reference === latestReference || reference.uri === overlapReference) {
-            const confirmed = await verifyDuplicateMatch(photo.imageUri, reference.uri);
-            if (activeCapture.current !== shot) return;
-            if (confirmed === true) {
-              setDuplicateMatchPercent(null);
-              return;
+        if (duplicateFingerprint) {
+          const latestReference = references[references.length - 1];
+          for (const reference of references.reverse()) {
+            // Check every shot by fingerprint, and use the model for the most
+            // recent shot or the frame currently used as the overlap guide.
+            if (reference === latestReference || reference.uri === overlapReference) {
+              const confirmed = await verifyDuplicateMatch(photo.imageUri, reference.uri);
+              if (activeCapture.current !== shot) return;
+              if (confirmed === true) {
+                setDuplicateMatchPercent(null);
+                return;
+              }
             }
-          }
 
-          const fingerprint = reference.fingerprint ??
-            await createImageFingerprint(reference.uri).catch(error => {
-              console.warn('[IR SDK][Camera] Duplicate reference could not be read', error);
-              return undefined;
+            const fingerprint = reference.fingerprint ??
+              await createImageFingerprint(reference.uri).catch(error => {
+                console.warn('[IR SDK][Camera] Duplicate reference could not be read', error);
+                return undefined;
+              });
+            if (activeCapture.current !== shot) return;
+            if (!fingerprint) continue;
+            const score = imageSimilarity(duplicateFingerprint, fingerprint);
+            console.info('[IR SDK][Camera] Duplicate area comparison', {
+              matchPercent: Math.round(score * 100),
+              thresholdPercent: DUPLICATE_SIMILARITY_THRESHOLD * 100,
             });
-          if (activeCapture.current !== shot) return;
-          if (!fingerprint) continue;
-          const score = imageSimilarity(duplicateFingerprint, fingerprint);
-          console.info('[IR SDK][Camera] Duplicate area comparison', {
-            matchPercent: Math.round(score * 100),
-            thresholdPercent: DUPLICATE_SIMILARITY_THRESHOLD * 100,
-          });
-          if (score < DUPLICATE_SIMILARITY_THRESHOLD) continue;
-          setDuplicateMatchPercent(Math.round(score * 100));
-          return;
+            if (score < DUPLICATE_SIMILARITY_THRESHOLD) continue;
+            setDuplicateMatchPercent(Math.round(score * 100));
+            return;
+          }
         }
       }
       if (activeCapture.current !== shot) return;
@@ -725,29 +884,32 @@ export function CameraScreen() {
           !isProductFrontBackCapture && capturedImages.length > 0) {
         try {
           if (overlapReference && ghostGuideDirection) {
+            nextStage('overlap800');
             // Start at the live preview scale to reuse its reference features.
-            const result = await NativeIrSdk.checkShelfOverlap(
-              overlapReference, photo.imageUri, ghostGuideDirection,
-              SHELF_PANORAMA_MIN_OVERLAP_PERCENT, true
-            );
+            const previewAspect = currentOverlap?.matches ? currentOverlap.previewAspect ?? 0 : 0;
+            const result = typeof NativeIrSdk.checkSavedShelfOverlap === 'function'
+              ? await NativeIrSdk.checkSavedShelfOverlap(
+                overlapReference, photo.imageUri, ghostGuideDirection,
+                SHELF_PANORAMA_MIN_OVERLAP_PERCENT, true, previewAspect
+              )
+              : await NativeIrSdk.checkShelfOverlap(
+                overlapReference, photo.imageUri, ghostGuideDirection,
+                SHELF_PANORAMA_MIN_OVERLAP_PERCENT, true, true
+              );
             if (activeCapture.current !== shot) return;
-            const matches = result.matches || (await NativeIrSdk.checkShelfOverlap(
-              overlapReference, photo.imageUri, ghostGuideDirection,
-              SHELF_PANORAMA_MIN_OVERLAP_PERCENT, false
-            )).matches;
-            if (activeCapture.current !== shot) return;
-            if (!matches) {
+            recordCameraEvent('saved-overlap-result', { shot, scale: 800, ...result });
+            if (!result.matches) {
+              recordCameraEvent('capture-rejected', { shot, reason: 'insufficient-overlap' });
               setOverlapRetake(true);
               return;
             }
           } else {
-            const { combinedImagePath } = await imageProcessing.stitchImages(
-              [...capturedImages.map(({ imageUri }) => imageUri), photo.imageUri],
-              SHELF_PANORAMA_MIN_OVERLAP_PERCENT
-            );
-            await NativeIrSdk.deleteFile(combinedImagePath).catch(() => {});
+            recordCameraEvent('capture-rejected', { shot, reason: 'missing-overlap-reference-or-direction' });
+            setError('Overlap check unavailable. Reopen the camera and try again.');
+            return;
           }
         } catch (validationError) {
+          recordCameraEvent('saved-overlap-error', { shot, message: cameraErrorSummary(validationError) });
           if (activeCapture.current === shot) {
             setError(validationError instanceof Error
               ? validationError.message
@@ -757,6 +919,7 @@ export function CameraScreen() {
         }
         if (activeCapture.current !== shot) return;
       }
+      nextStage('acceptPhoto');
       if (!orientationSelected) {
         setOrientation(captureOrientation);
         if (captureOrientation === 'landscape') {
@@ -771,6 +934,7 @@ export function CameraScreen() {
         height: photo.height,
         zoomLevel: 1,
         duplicateFingerprint,
+        deferExifOrientation,
         landscapePitchBaseline: alignment.landscapePitchBaseline,
         direction: captureDirection,
         overlapValues: {
@@ -787,7 +951,9 @@ export function CameraScreen() {
         orientation: captureOrientation,
       });
       rejectedPhotoUri = undefined;
+      accepted = true;
     } catch (captureError) {
+      recordCameraEvent('capture-error', { shot, stage, message: cameraErrorSummary(captureError) });
       if (activeCapture.current !== shot) return;
       setError(
         captureError instanceof Error &&
@@ -796,6 +962,10 @@ export function CameraScreen() {
           : 'Capture failed. Check camera availability and try again.'
       );
     } finally {
+      nextStage('complete');
+      const timing = { ...durations, totalMs: Math.round(performance.now() - startedAt), accepted };
+      recordCameraEvent('photo-check-timing', { shot, trigger, ...timing });
+      console.info('[IR SDK][Camera] Checking photo timing (ms)', timing);
       if (rejectedPhotoUri) void NativeIrSdk.deleteFile(rejectedPhotoUri).catch(() => {});
       if (activeCapture.current === shot) {
         activeCapture.current = null;
@@ -806,25 +976,27 @@ export function CameraScreen() {
 
   // One initial shot and up to two retries for the same reference and direction.
   const automaticCaptureAttempts = useRef({ key: '', count: 0 });
-  const automaticCaptureKey = overlapReference && ghostGuideDirection && capturedImages.length > 0
+  const automaticCaptureKey = needsLiveOverlap && overlapReference && ghostGuideDirection
     ? JSON.stringify([capturedImages.length, overlapReference, ghostGuideDirection])
     : undefined;
-  useEffect(() => {
-    if (showUndoDialog || !automaticCaptureKey || captureDisabled || overlapMatches !== true || !alignment.isMotionSteady ||
-        duplicateMatchPercent !== undefined || activeCapture.current ||
-        AppState.currentState !== 'active') return;
+  const automaticCaptureLimitReached = automaticCaptureAttempts.current.key === automaticCaptureKey &&
+    automaticCaptureAttempts.current.count >= 3;
+  const readyForAutomaticCapture = Boolean(automaticCaptureKey) &&
+    !showUndoDialog && !captureDisabled && overlapMatches === true &&
+    duplicateMatchPercent === undefined && !activeCapture.current &&
+    AppState.currentState === 'active' && !automaticCaptureLimitReached;
 
-    const attempts = automaticCaptureAttempts.current;
-    if (attempts.key !== automaticCaptureKey) {
+  useEffect(() => {
+    if (!readyForAutomaticCapture || !automaticCaptureKey || activeCapture.current) return;
+
+    if (automaticCaptureAttempts.current.key !== automaticCaptureKey) {
       automaticCaptureAttempts.current = { key: automaticCaptureKey, count: 0 };
     }
-    if (automaticCaptureAttempts.current.count >= 3 ||
-        Date.now() >= alignment.motionSteadyUntil.current) return;
+    if (automaticCaptureAttempts.current.count >= 3) return;
 
     automaticCaptureAttempts.current.count += 1;
-    void capture();
-  }, [showUndoDialog, automaticCaptureKey, captureDisabled, overlapMatches, alignment.isMotionSteady,
-    alignment.motionSteadyUntil, duplicateMatchPercent, capture]);
+    void capture('auto');
+  }, [readyForAutomaticCapture, automaticCaptureKey, capture]);
 
   const closeCamera = () => {
     if (onClose) {
@@ -872,14 +1044,20 @@ export function CameraScreen() {
   };
 
   const showTiltWarning = excessiveTilt && !wrongOrientation && !busy;
+  const overlapHint = currentOverlap?.hint === 'Ready to capture' && !readyForAutomaticCapture
+    ? automaticCaptureLimitReached
+      ? 'Tap the shutter to retake'
+      : 'Tap the shutter to capture'
+    : currentOverlap?.hint;
   const instruction =
     (showTiltWarning ? 'Phone tilted. Hold it upright to capture.' : undefined) ??
     error ??
     (busy ? 'Checking photo…' : undefined) ??
+    (needsLiveOverlap && !canCheckOverlap ? 'Live overlap check unavailable. Reopen the camera.' : undefined) ??
     (overlapReference && !wrongOrientation && !directionRequired
       ? (overlapRetake && !overlapMatches && !currentOverlap
         ? 'Retake: keep more of the previous shelf in the guide'
-        : currentOverlap?.hint ?? 'Checking overlap…')
+        : overlapHint ?? 'Checking overlap…')
       : undefined) ??
     (!hasRequestedCamera && device
       ? 'Rear camera unavailable — using the available camera.'
@@ -910,7 +1088,7 @@ export function CameraScreen() {
           );
         }}
         outputs={outputs}
-        isActive
+        isActive={cameraInForeground && !uploading}
         onPreviewStarted={() => {
           setLivePreviewResolution(camera.current?.previewResolution);
           recordCameraEvent('preview-started');
@@ -924,10 +1102,9 @@ export function CameraScreen() {
         torchMode={cameraReady && canUseFlash && device.hasTorch ? flash : undefined}
         onError={(cameraError) => {
           recordCameraEvent('camera-error', {
-            message: cameraError.message,
+            message: cameraErrorSummary(cameraError),
             code: 'code' in cameraError ? cameraError.code : undefined,
-            details: String(cameraError),
-            cause: 'cause' in cameraError ? String(cameraError.cause) : undefined,
+            cause: 'cause' in cameraError ? cameraErrorSummary(cameraError.cause) : undefined,
           });
           const message = cameraError.message;
           if (message.includes('Camera is not active') &&
@@ -969,7 +1146,6 @@ export function CameraScreen() {
           setError('Camera could not start. Close the camera and open it again.');
           console.warn('[IR SDK][Camera]', cameraError);
         }}
-        // Keep the complete scene visible in landscape to match Crop & Review.
         resizeMode={isLandscape ? 'contain' : 'cover'}
       />
     ) : (
@@ -984,6 +1160,61 @@ export function CameraScreen() {
         )}
       </View>
     );
+
+  const sharingCameraReport = useRef(false);
+  const shareCameraReport = async () => {
+    if (sharingCameraReport.current) return;
+    sharingCameraReport.current = true;
+    const message = JSON.stringify({
+      report: 'IR SDK camera diagnostics',
+      generatedAt: new Date().toISOString(),
+      platform: Platform.OS,
+      platformVersion: Platform.Version,
+      appState: AppState.currentState,
+      captureOrientation,
+      captureDirection,
+      cameraReady,
+      photoCount: capturedImages.length,
+      ghostPercent,
+      minOverlapPercent: SHELF_PANORAMA_MIN_OVERLAP_PERCENT,
+      maxLiveOverlapPercent: SHELF_MAX_LIVE_OVERLAP_PERCENT,
+      minAutoCaptureOverlapPercent: MIN_AUTO_CAPTURE_OVERLAP_PERCENT,
+      shelfBlurAndDuplicateChecks: ENABLE_SHELF_BLUR_AND_DUPLICATE_CHECKS,
+      events: cameraEvents.current,
+      recentLiveChecks: recentLiveChecks.current,
+    }, null, 2);
+    try {
+      await NativeIrSdk.shareCameraLogs(message);
+    } catch (shareError) {
+      const reason = cameraErrorSummary(shareError);
+      recordCameraEvent('diagnostics-share-error', reason);
+      try {
+        await Share.share({ message: JSON.stringify({
+          report: 'IR SDK camera diagnostics',
+          attachmentError: reason,
+          diagnostics: JSON.parse(message),
+        }, null, 2) });
+      } catch (fallbackError) {
+        recordCameraEvent('diagnostics-text-share-error', cameraErrorSummary(fallbackError));
+        setError(`Could not share camera diagnostics. ${reason.slice(0, 140)}`);
+      }
+    } finally {
+      sharingCameraReport.current = false;
+    }
+  };
+  const cameraReportButton = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Share camera logs"
+      onPress={() => void shareCameraReport()}
+      style={[styles.reportButton, {
+        left: insets.left + 12,
+        top: isLandscape ? insets.top + 72 : Math.max(insets.top, 20) + 76,
+      }]}
+    >
+      <Text style={styles.reportButtonText}>Share camera logs</Text>
+    </Pressable>
+  );
 
   const duplicatePhotoPopup = duplicateMatchPercent !== undefined && (
     <View
@@ -1038,6 +1269,7 @@ export function CameraScreen() {
     <DeletePhotoDialog
       visible={showUndoDialog}
       photoUri={capturedImages[capturedImages.length - 1]?.imageUri}
+      onShareLogs={() => void shareCameraReport()}
       onCancel={() => setShowUndoDialog(false)}
       onDelete={() => {
         setShowUndoDialog(false);
@@ -1154,7 +1386,7 @@ export function CameraScreen() {
           <Pressable
             disabled={captureDisabled}
             accessibilityLabel="Capture photo"
-            onPress={capture}
+            onPress={() => void capture()}
             style={[
               styles.landscapeShutterRing,
               captureDisabled && styles.disabled,
@@ -1233,6 +1465,7 @@ export function CameraScreen() {
             </View>
           </View>
         )}
+        {cameraReportButton}
         {duplicatePhotoPopup}
         {deletePhotoDialog}
       </View>
@@ -1330,7 +1563,7 @@ export function CameraScreen() {
           <Pressable
             disabled={captureDisabled}
             accessibilityLabel="Capture photo"
-            onPress={capture}
+            onPress={() => void capture()}
             style={[
               styles.shutterRing,
               captureDisabled && styles.disabled,
@@ -1388,6 +1621,7 @@ export function CameraScreen() {
           </View>
         </View>
       )}
+      {cameraReportButton}
       {duplicatePhotoPopup}
       {deletePhotoDialog}
     </View>
@@ -1695,6 +1929,18 @@ const styles = StyleSheet.create({
     padding: 20,
     zIndex: 20,
   },
+  reportButton: {
+    // Keep the report reachable above camera controls and orientation warnings.
+    position: 'absolute',
+    zIndex: 45,
+    elevation: 45,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    borderRadius: 14,
+    backgroundColor: '#233543',
+  },
+  reportButtonText: { color: '#fff', fontSize: 12 },
   duplicatePhotoScrim: { zIndex: 40, elevation: 40 },
   duplicateMatch: {
     marginTop: 8,

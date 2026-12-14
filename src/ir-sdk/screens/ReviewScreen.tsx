@@ -119,7 +119,8 @@ export function ReviewScreen() {
     try {
       const result = await imageProcessing.stitchImages(
         capturedImages.map(({ imageUri }) => imageUri),
-        SHELF_PANORAMA_MIN_OVERLAP_PERCENT
+        SHELF_PANORAMA_MIN_OVERLAP_PERCENT,
+        capturedImages[0]?.orientation
       );
       setPanoramaUri(result.combinedImagePath);
       setShowPanorama(true);

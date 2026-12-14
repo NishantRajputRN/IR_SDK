@@ -44,7 +44,7 @@ export function ensureCapturedPhotoExifOrientation(
       if (!Number.isInteger(tag) || tag < 1 || tag > 8) {
         throw new Error('Could not verify the captured photo EXIF orientation. Please retake.');
       }
-      console.info('[IR SDK][Camera] EXIF orientation saved', {
+      console.info('[IR SDK][Camera] EXIF orientation verified', {
         expectedOrientation,
         exifOrientationTag: tag,
         elapsedMs: Date.now() - startedAt,
@@ -63,11 +63,10 @@ export function ensureCapturedPhotoExifOrientation(
   return update;
 }
 
-/** Captures a high-quality JPEG and normalizes the native path for React Native images. */
+/** Captures a JPEG. The caller normalizes EXIF before validating or accepting it. */
 export async function captureShelfPhoto(
   photoOutput: CameraPhotoOutput,
   flash: 'off' | 'on',
-  expectedOrientation: CaptureOrientation,
   callbacks: CapturePhotoCallbacks = {}
 ): Promise<CapturedShelfPhoto> {
   const captureStartedAt = Date.now();
@@ -78,15 +77,10 @@ export async function captureShelfPhoto(
   }, callbacks);
   const photoCaptureMs = Date.now() - captureStartedAt;
   const imageUri = `file://${photo.filePath}`;
-  await ensureCapturedPhotoExifOrientation(
-    imageUri, expectedOrientation, photo.width, photo.height
-  );
   console.info('[IR SDK][Camera] Capture performance', {
     photoCaptureMs,
-    totalMs: photoCaptureMs,
     width: photo.width,
     height: photo.height,
-    expectedOrientation,
   });
 
   return {
