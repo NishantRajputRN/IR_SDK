@@ -104,6 +104,7 @@ export function CameraScreen() {
     recaptureReferenceUri,
     enableOrientationGyroValidation,
     sideOverlapGuide,
+    requiresStackEndOverlap,
     setCaptureDirection,
   } = useAudit();
   const { hasPermission, requestPermission } = useCameraPermission();
@@ -119,7 +120,7 @@ export function CameraScreen() {
   const recordCameraEvent = (event: string, details?: unknown) => {
     const buffer = event.startsWith('live-overlap') ? recentLiveChecks : cameraEvents;
     buffer.current.push({ time: new Date().toISOString(), event, details });
-    if (buffer.current.length > (buffer === recentLiveChecks ? 16 : 100)) buffer.current.shift();
+    if (buffer.current.length > (buffer === recentLiveChecks ? 40 : 160)) buffer.current.shift();
   };
   const [appState, setAppState] = useState(AppState.currentState);
   const cameraInForeground = appState == null || appState === 'active';
@@ -249,6 +250,8 @@ export function CameraScreen() {
       ? lastCapturedImage?.captureMetadata?.landscapePitchBaseline
       : undefined
   );
+  const alignmentRef = useRef(alignment);
+  alignmentRef.current = alignment;
   const wrongOrientation =
     orientationSelected &&
     (orientation === 'landscape' ? deviceIsPortrait : deviceIsLandscape);
@@ -568,6 +571,9 @@ export function CameraScreen() {
     let consecutiveMisses = 0;
     let tryAlternateFraming = false;
     let strongerFraming: boolean | undefined;
+    let lastGoodMatchAt = 0;
+    let lastGoodOverlapPercent: number | undefined;
+    let lastGoodPreviewAspect: number | undefined;
     let useMemoryFrames = typeof NativeIrSdk.checkLiveShelfPixels === 'function';
     const direction = ghostGuideDirection;
     const reference = overlapReference;
@@ -575,7 +581,7 @@ export function CameraScreen() {
       if (stopped || activeCapture.current !== null) return;
       const startedAt = performance.now();
       if (useMemoryFrames) {
-        const scale = Math.min(1, (stronger ? 640 : 480) / Math.max(frame.width, frame.height));
+        const scale = Math.min(1, 800 / Math.max(frame.width, frame.height));
         const preview = scale < 1
           ? frame.resize(Math.max(1, Math.round(frame.width * scale)), Math.max(1, Math.round(frame.height * scale)))
           : frame;
@@ -671,17 +677,37 @@ export function CameraScreen() {
           const count = Number(inliers[1]);
           return count >= 9 && count / Number(inliers[2]) >= 0.25;
         });
-        strongerFraming = useMemoryFrames && !stronger && borderline ? usedCrop : undefined;
+        const repeatedMiss = !result.matches && consecutiveMisses % 3 === 1;
+        strongerFraming = useMemoryFrames && !stronger && (borderline || repeatedMiss) ? usedCrop : undefined;
         tryAlternateFraming = canCrop && !result.matches && !usingAlternate && strongerFraming === undefined;
         const tooMuchOverlap = result.overlapPercent > SHELF_MAX_LIVE_OVERLAP_PERCENT;
         const tooLittleForAutoCapture = result.overlapPercent < MIN_AUTO_CAPTURE_OVERLAP_PERCENT;
-        const matches = result.matches && !tooMuchOverlap && !tooLittleForAutoCapture;
+        const tooMuchDrift = result.matches && Math.abs(result.drift) > 0.12;
+        const frameMatches = result.matches && !tooMuchOverlap && !tooLittleForAutoCapture && !tooMuchDrift;
+        if (frameMatches) {
+          lastGoodMatchAt = Date.now();
+          lastGoodOverlapPercent = result.overlapPercent;
+          lastGoodPreviewAspect = usedCrop ? contentWidth / contentHeight : undefined;
+        } else if (result.matches) {
+          // A valid match outside the capture window invalidates the previous
+          // ready state; never capture from an old position.
+          lastGoodMatchAt = 0;
+          lastGoodOverlapPercent = undefined;
+          lastGoodPreviewAspect = undefined;
+        }
+        const heldMatch = !result.matches && lastGoodMatchAt > 0 &&
+          Date.now() - lastGoodMatchAt <= 500 && alignmentRef.current.isMotionSteady;
+        const matches = frameMatches || heldMatch;
         consecutiveMisses = matches ? 0 : consecutiveMisses + 1;
-        recordCameraEvent('live-overlap-decision', { matches, tooMuchOverlap, tooLittleForAutoCapture, usedCrop, overlapPercent: result.overlapPercent });
+        recordCameraEvent('live-overlap-decision', {
+          matches, frameMatches, heldMatch, tooMuchOverlap, tooLittleForAutoCapture,
+          tooMuchDrift, isMotionSteady: alignmentRef.current.isMotionSteady, usedCrop,
+          overlapPercent: result.overlapPercent,
+        });
         const move = direction === 'down' ? 'Move down' :
           direction === 'left' ? 'Move left' : 'Move right';
-        let hint = 'Match a price tag or shelf edge in the guide';
-        if (result.matches) {
+        let hint = heldMatch ? 'Ready to capture' : 'Match a price tag or shelf edge in the guide';
+        if (!heldMatch && result.matches) {
           if (tooMuchOverlap) {
             hint = move + ' a little more';
           } else if (tooLittleForAutoCapture) {
@@ -696,11 +722,14 @@ export function CameraScreen() {
         }
         if (!stopped) setLiveOverlap({
           reference: overlapReference, direction, landscape: isLandscape, matches, hint,
-          overlapPercent: result.matches ? result.overlapPercent : undefined,
-          previewAspect: result.matches && usedCrop ? contentWidth / contentHeight : undefined,
+          overlapPercent: frameMatches ? result.overlapPercent : heldMatch ? lastGoodOverlapPercent : undefined,
+          previewAspect: heldMatch ? lastGoodPreviewAspect : frameMatches ? lastGoodPreviewAspect : undefined,
         });
       } catch (error) {
         if (!stopped) {
+          lastGoodMatchAt = 0;
+          lastGoodOverlapPercent = undefined;
+          lastGoodPreviewAspect = undefined;
           consecutiveMisses++;
           recordCameraEvent('live-overlap-error', cameraErrorSummary(error));
           console.warn('[IR SDK][Camera] Live overlap check failed', error);
@@ -711,7 +740,7 @@ export function CameraScreen() {
         }
       } finally {
         if (!stopped && activeCapture.current === null && AppState.currentState === 'active') {
-          timer = setTimeout(checkOverlap, consecutiveMisses >= 3 ? 650 : 250);
+          timer = setTimeout(checkOverlap, 250);
         }
       }
     };
@@ -907,6 +936,20 @@ export function CameraScreen() {
             recordCameraEvent('capture-rejected', { shot, reason: 'missing-overlap-reference-or-direction' });
             setError('Overlap check unavailable. Reopen the camera and try again.');
             return;
+          }
+          if (requiresStackEndOverlap && sideOverlapGuide) {
+            nextStage('stackEndOverlap800');
+            const sideResult = await NativeIrSdk.checkShelfOverlap(
+              sideOverlapGuide.imageUri, photo.imageUri, sideOverlapGuide.direction,
+              SHELF_PANORAMA_MIN_OVERLAP_PERCENT, true, true
+            );
+            if (activeCapture.current !== shot) return;
+            recordCameraEvent('stack-end-overlap-result', { shot, ...sideResult });
+            if (!sideResult.matches) {
+              recordCameraEvent('capture-rejected', { shot, reason: 'stack-end-side-overlap' });
+              setError('Retake the last photo with more of the previous stack visible.');
+              return;
+            }
           }
         } catch (validationError) {
           recordCameraEvent('saved-overlap-error', { shot, message: cameraErrorSummary(validationError) });
@@ -1165,35 +1208,115 @@ export function CameraScreen() {
   const shareCameraReport = async () => {
     if (sharingCameraReport.current) return;
     sharingCameraReport.current = true;
-    const message = JSON.stringify({
+    const generatedAt = new Date().toISOString();
+    const orderedEvents = [...cameraEvents.current, ...recentLiveChecks.current]
+      .sort((left, right) => Date.parse(left.time) - Date.parse(right.time));
+    const lastMatchingEvent = (predicate: (item: typeof orderedEvents[number]) => boolean) => {
+      for (let index = orderedEvents.length - 1; index >= 0; index--) {
+        if (predicate(orderedEvents[index])) return orderedEvents[index];
+      }
+      return undefined;
+    };
+    const lastLiveMatch = lastMatchingEvent(item => item.event === 'live-overlap-match');
+    const lastLiveDecision = lastMatchingEvent(item => item.event === 'live-overlap-decision');
+    const lastSavedCheck = lastMatchingEvent(item =>
+      item.event === 'saved-overlap-result' || item.event === 'saved-overlap-error'
+    );
+    const lastPhotoTiming = lastMatchingEvent(item => item.event === 'photo-check-timing');
+    const lastFailure = lastMatchingEvent(item => [
+      'live-overlap-error', 'capture-blocked', 'capture-rejected', 'saved-overlap-error', 'capture-error',
+    ].includes(item.event));
+    const liveMatchCount = recentLiveChecks.current.filter(item => item.event === 'live-overlap-match').length;
+    const diagnostics = {
       report: 'IR SDK camera diagnostics',
-      generatedAt: new Date().toISOString(),
-      platform: Platform.OS,
-      platformVersion: Platform.Version,
-      appState: AppState.currentState,
-      captureOrientation,
-      captureDirection,
-      cameraReady,
-      photoCount: capturedImages.length,
-      ghostPercent,
-      minOverlapPercent: SHELF_PANORAMA_MIN_OVERLAP_PERCENT,
-      maxLiveOverlapPercent: SHELF_MAX_LIVE_OVERLAP_PERCENT,
-      minAutoCaptureOverlapPercent: MIN_AUTO_CAPTURE_OVERLAP_PERCENT,
-      shelfBlurAndDuplicateChecks: ENABLE_SHELF_BLUR_AND_DUPLICATE_CHECKS,
+      reportVersion: 2,
+      generatedAt,
+      sessionNote: 'Buffers cover this camera-screen session only; reopen the camera to start a new buffer.',
+      device: {
+        platform: Platform.OS,
+        platformVersion: Platform.Version,
+        cameraName: device?.name,
+        cameraId: device?.id,
+        cameraPosition: device?.position,
+        previewResolution: livePreviewResolution,
+        appState: AppState.currentState,
+        cameraReady,
+        cameraInForeground,
+        busy,
+        uploading,
+        landscape: isLandscape,
+      },
+      capture: {
+        orientation: captureOrientation,
+        direction: captureDirection,
+        photoCount: capturedImages.length,
+        active: activeCapture.current !== null,
+        currentOverlap: currentOverlap ? {
+          matches: currentOverlap.matches,
+          overlapPercent: currentOverlap.overlapPercent,
+          hint: currentOverlap.hint,
+        } : null,
+      },
+      thresholds: {
+        guideOverlapPercent: ghostPercent,
+        nativeMinOverlapPercent: SHELF_PANORAMA_MIN_OVERLAP_PERCENT,
+        autoCaptureMinOverlapPercent: MIN_AUTO_CAPTURE_OVERLAP_PERCENT,
+        autoCaptureMaxOverlapPercent: SHELF_MAX_LIVE_OVERLAP_PERCENT,
+        maxAbsoluteDrift: 0.12,
+      },
+      summary: {
+        recentLiveMatchCount: liveMatchCount,
+        lastLiveMatch: lastLiveMatch ?? null,
+        lastLiveDecision: lastLiveDecision ?? null,
+        lastSavedPhotoCheck: lastSavedCheck ?? null,
+        lastPhotoTiming: lastPhotoTiming ?? null,
+        latestFailureOrBlock: lastFailure ?? null,
+        noLiveMatchRecorded: liveMatchCount === 0,
+      },
       events: cameraEvents.current,
       recentLiveChecks: recentLiveChecks.current,
-    }, null, 2);
+      timeline: orderedEvents,
+    };
+    const detailText = (value: unknown) => {
+      try { return JSON.stringify(value); } catch { return String(value); }
+    };
+    const timelineText = orderedEvents.length
+      ? orderedEvents.map(item => `- ${item.time}  ${item.event}${item.details === undefined ? '' : `  ${detailText(item.details)}`}`).join('\n')
+      : '- No camera events were recorded in this camera-screen session.';
+    const report = [
+      'IR SDK CAMERA DIAGNOSTICS',
+      `Generated: ${generatedAt}`,
+      `Device: ${device?.name ?? 'unknown'} (${device?.position ?? 'unknown'} camera), Android ${String(Platform.Version)}`,
+      `Capture: ${captureOrientation}, direction=${captureDirection ?? 'unset'}, photos=${capturedImages.length}`,
+      '',
+      'QUICK SUMMARY',
+      `- Live match events retained: ${liveMatchCount}${liveMatchCount === 0 ? ' (no live match was recorded)' : ''}`,
+      `- Current overlap state: ${currentOverlap ? `${currentOverlap.matches ? 'ready' : 'not ready'}; ${currentOverlap.hint}; overlap=${currentOverlap.overlapPercent ?? 'n/a'}%` : 'no current result'}`,
+      `- Last live result: ${lastLiveMatch ? detailText(lastLiveMatch.details) : 'none recorded'}`,
+      `- Last capture timing: ${lastPhotoTiming ? detailText(lastPhotoTiming.details) : 'none recorded'}`,
+      `- Last saved-photo check: ${lastSavedCheck ? detailText(lastSavedCheck.details) : 'none recorded'}`,
+      `- Latest failure/block: ${lastFailure ? `${lastFailure.event}: ${detailText(lastFailure.details)}` : 'none recorded'}`,
+      '',
+      'DEVICE AND CAPTURE STATE',
+      detailText(diagnostics.device),
+      detailText(diagnostics.capture),
+      '',
+      'THRESHOLDS',
+      detailText(diagnostics.thresholds),
+      '',
+      'EVENT TIMELINE (chronological; details include native rejection diagnostics)',
+      timelineText,
+      '',
+      'RAW JSON (for automated parsing)',
+      JSON.stringify(diagnostics, null, 2),
+    ].join('\n');
     try {
-      await NativeIrSdk.shareCameraLogs(message);
+      await NativeIrSdk.shareCameraLogs(report);
     } catch (shareError) {
       const reason = cameraErrorSummary(shareError);
       recordCameraEvent('diagnostics-share-error', reason);
       try {
-        await Share.share({ message: JSON.stringify({
-          report: 'IR SDK camera diagnostics',
-          attachmentError: reason,
-          diagnostics: JSON.parse(message),
-        }, null, 2) });
+        await Share.share({ message: `${report}\n\nShare attachment error: ${reason}` });
       } catch (fallbackError) {
         recordCameraEvent('diagnostics-text-share-error', cameraErrorSummary(fallbackError));
         setError(`Could not share camera diagnostics. ${reason.slice(0, 140)}`);
