@@ -9,23 +9,17 @@ import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.DMatch
 import org.opencv.core.MatOfKeyPoint
-import org.opencv.core.Scalar
 import org.opencv.core.KeyPoint
 import org.opencv.core.Mat
 import java.nio.FloatBuffer
 import kotlin.math.max
 
-internal object ShelfLightGlue {
-  private const val EXTRACTOR = "lightglue/superpoint_512.onnx"
+internal object ShelfXFeatLighterGlue {
   private const val LIVE_EXTRACTOR = "lightglue/xfeat.onnx"
   private const val LIVE_MATCHER = "lightglue/xfeat_lighterglue.onnx"
-  private const val MATCHER = "lightglue/superpoint_lightglue.onnx"
   const val FAST_POINTS = 128
   const val MAX_POINTS = 256
-  private const val DESCRIPTOR_SIZE = 256
   private val environment by lazy { OrtEnvironment.getEnvironment() }
-  private var extractorSession: OrtSession? = null
-  private var matcherSession: OrtSession? = null
   private var liveExtractorSession: OrtSession? = null
   private var liveMatcherSession: OrtSession? = null
 
@@ -39,49 +33,6 @@ internal object ShelfLightGlue {
 
   @Synchronized
   fun describe(context: Context, gray: Mat, keys: MatOfKeyPoint, descriptors: Mat) {
-    val extractor = extractorSession ?: load(context, EXTRACTOR).also { extractorSession = it }
-    val padded = Mat()
-    val normalized = Mat()
-    try {
-      val bottom = (8 - gray.rows() % 8) % 8
-      val right = (8 - gray.cols() % 8) % 8
-      Core.copyMakeBorder(gray, padded, 0, bottom, 0, right, Core.BORDER_CONSTANT, Scalar(0.0))
-      padded.convertTo(normalized, CvType.CV_32F, 1.0 / 255)
-      val pixels = FloatArray(normalized.rows() * normalized.cols())
-      normalized.get(0, 0, pixels)
-      val shape = longArrayOf(1, 1, normalized.rows().toLong(), normalized.cols().toLong())
-      OnnxTensor.createTensor(environment, FloatBuffer.wrap(pixels), shape).use { image ->
-        extractor.run(mapOf("image" to image)).use { result ->
-          val points = (result[0] as OnnxTensor).longBuffer
-          val scores = (result[1] as OnnxTensor).floatBuffer
-          val data = (result[2] as OnnxTensor).floatBuffer
-          val selected = mutableListOf<KeyPoint>()
-          val values = FloatArray(scores.remaining() * DESCRIPTOR_SIZE)
-          val row = FloatArray(DESCRIPTOR_SIZE)
-          while (scores.hasRemaining()) {
-            val x = points.get().toFloat()
-            val y = points.get().toFloat()
-            val score = scores.get()
-            data.get(row)
-            if (x < 0 || x >= gray.cols() || y < 0 || y >= gray.rows()) continue
-            row.copyInto(values, selected.size * DESCRIPTOR_SIZE)
-            selected.add(KeyPoint(x, y, 1f, -1f, score))
-          }
-          keys.fromArray(*selected.toTypedArray())
-          if (selected.isNotEmpty()) {
-            descriptors.create(selected.size, DESCRIPTOR_SIZE, CvType.CV_32F)
-            descriptors.put(0, 0, values.copyOf(selected.size * DESCRIPTOR_SIZE))
-          }
-        }
-      }
-    } finally {
-      normalized.release()
-      padded.release()
-    }
-  }
-
-  @Synchronized
-  fun describeLive(context: Context, gray: Mat, keys: MatOfKeyPoint, descriptors: Mat) {
     val extractor = liveExtractorSession ?: load(context, LIVE_EXTRACTOR).also { liveExtractorSession = it }
     val padded = Mat()
     val normalized = Mat()
@@ -133,15 +84,15 @@ internal object ShelfLightGlue {
   fun match(
     context: Context,
     source: Mat, sourceKeys: Array<KeyPoint>, sourceDescriptors: Mat,
-    target: Mat, targetKeys: Array<KeyPoint>, targetDescriptors: Mat, maxPoints: Int, useLiveModel: Boolean, spreadAlongX: Boolean
+    target: Mat, targetKeys: Array<KeyPoint>, targetDescriptors: Mat, maxPoints: Int, spreadAlongX: Boolean
   ): List<DMatch> {
     return try {
-      runMatcher(context, source, sourceKeys, sourceDescriptors, target, targetKeys, targetDescriptors, maxPoints, useLiveModel, spreadAlongX)
+      runMatcher(context, source, sourceKeys, sourceDescriptors, target, targetKeys, targetDescriptors, maxPoints, spreadAlongX)
     } catch (error: Exception) {
-      Log.w("IRShelfPanorama", "LightGlue could not match the shelf strips", error)
+      Log.w("IRShelfPanorama", "LighterGlue could not match the shelf strips", error)
       emptyList()
     } catch (error: LinkageError) {
-      Log.w("IRShelfPanorama", "LightGlue runtime unavailable", error)
+      Log.w("IRShelfPanorama", "LighterGlue runtime unavailable", error)
       emptyList()
     }
   }
@@ -149,15 +100,11 @@ internal object ShelfLightGlue {
   private fun runMatcher(
     context: Context,
     source: Mat, sourceKeys: Array<KeyPoint>, sourceDescriptors: Mat,
-    target: Mat, targetKeys: Array<KeyPoint>, targetDescriptors: Mat, maxPoints: Int, useLiveModel: Boolean, spreadAlongX: Boolean
+    target: Mat, targetKeys: Array<KeyPoint>, targetDescriptors: Mat, maxPoints: Int, spreadAlongX: Boolean
   ): List<DMatch> {
-    val matcher = if (useLiveModel) {
-      liveMatcherSession ?: load(context, LIVE_MATCHER).also { liveMatcherSession = it }
-    } else {
-      matcherSession ?: load(context, MATCHER).also { matcherSession = it }
-    }
-    val first = features(source, sourceKeys, sourceDescriptors, maxPoints, if (useLiveModel) spreadAlongX else null)
-    val second = features(target, targetKeys, targetDescriptors, maxPoints, if (useLiveModel) spreadAlongX else null)
+    val matcher = liveMatcherSession ?: load(context, LIVE_MATCHER).also { liveMatcherSession = it }
+    val first = features(source, sourceKeys, sourceDescriptors, maxPoints, spreadAlongX)
+    val second = features(target, targetKeys, targetDescriptors, maxPoints, spreadAlongX)
     val inputs = linkedMapOf<String, OnnxTensor>()
     try {
       inputs["kpts0"] = tensor(first.points, first.indices.size, 2)
@@ -165,22 +112,13 @@ internal object ShelfLightGlue {
       inputs["desc0"] = tensor(first.descriptors, first.indices.size, sourceDescriptors.cols())
       inputs["desc1"] = tensor(second.descriptors, second.indices.size, targetDescriptors.cols())
       matcher.run(inputs).use { result ->
-        if (useLiveModel) {
-          val pairs = (result.get("matches").get() as OnnxTensor).longBuffer
-          val scores = (result.get("scores").get() as OnnxTensor).floatBuffer
-          return (0 until scores.limit()).mapNotNull { index ->
-            val sourceIndex = first.indices.getOrNull(pairs[index * 2].toInt())
-            val targetIndex = second.indices.getOrNull(pairs[index * 2 + 1].toInt())
-            if (sourceIndex == null || targetIndex == null) null
-            else DMatch(sourceIndex, targetIndex, 1f - scores[index])
-          }
-        }
-        val indices = (result.get("matches0").get() as OnnxTensor).longBuffer
-        val scores = (result.get("mscores0").get() as OnnxTensor).floatBuffer
-        return first.indices.mapIndexedNotNull { index, sourceIndex ->
-          val targetIndex = indices[index]
-          if (targetIndex < 0 || targetIndex >= second.indices.size) null
-          else DMatch(sourceIndex, second.indices[targetIndex.toInt()], 1f - scores[index])
+        val pairs = (result.get("matches").get() as OnnxTensor).longBuffer
+        val scores = (result.get("scores").get() as OnnxTensor).floatBuffer
+        return (0 until scores.limit()).mapNotNull { index ->
+          val sourceIndex = first.indices.getOrNull(pairs[index * 2].toInt())
+          val targetIndex = second.indices.getOrNull(pairs[index * 2 + 1].toInt())
+          if (sourceIndex == null || targetIndex == null) null
+          else DMatch(sourceIndex, targetIndex, 1f - scores[index])
         }
       }
     } finally {
@@ -191,9 +129,9 @@ internal object ShelfLightGlue {
   private fun tensor(data: FloatArray, count: Int, dimensions: Int): OnnxTensor =
     OnnxTensor.createTensor(environment, FloatBuffer.wrap(data), longArrayOf(1, count.toLong(), dimensions.toLong()))
 
-  private fun features(image: Mat, keys: Array<KeyPoint>, descriptors: Mat, maxPoints: Int, spreadAlongX: Boolean?): Features {
+  private fun features(image: Mat, keys: Array<KeyPoint>, descriptors: Mat, maxPoints: Int, spreadAlongX: Boolean): Features {
     val ranked = keys.indices.sortedByDescending { keys[it].response }
-    val indices = if (spreadAlongX == null || ranked.size <= maxPoints) ranked.take(maxPoints) else {
+    val indices = if (ranked.size <= maxPoints) ranked.take(maxPoints) else {
       val dimension = if (spreadAlongX) image.cols() else image.rows()
       val groups = ranked.groupBy {
         val position = if (spreadAlongX) keys[it].pt.x else keys[it].pt.y

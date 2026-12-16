@@ -771,7 +771,7 @@ export function CameraScreen() {
   const showOverlapFailure = Boolean(overlapReference) && overlapMatches === false;
   const showAlignedBorder = hasPermission && Boolean(device) && overlapMatches === true;
   const excessiveTilt = enableOrientationGyroValidation &&
-    Math.max(Math.abs(alignment.horizontalError), Math.abs(alignment.verticalError)) > 15;
+    (Math.abs(alignment.horizontalError) > 15 || Math.abs(alignment.verticalError) > 20);
   const needsLiveOverlap = Platform.OS === 'android' && metadata.shelfType === 'shelf' &&
     !isProductFrontBackCapture && capturedImages.length > 0;
   const overlapPending = needsLiveOverlap && overlapMatches !== true;

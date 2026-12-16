@@ -63,7 +63,7 @@ internal object ShelfPanorama {
       fun strip(index: Int, size: Int, edge: Edge): Frame = features.getOrPut(Triple(index, size, edge)) {
         val started = SystemClock.elapsedRealtime()
         describeFeatures(context, scope, images[index], edge, size).also {
-          Log.d("IRShelfPanorama", "Stitch SuperPoint photo ${index + 1} $edge strip at ${size}px: ${SystemClock.elapsedRealtime() - started} ms")
+          Log.d("IRShelfPanorama", "Stitch XFeat photo ${index + 1} $edge strip at ${size}px: ${SystemClock.elapsedRealtime() - started} ms")
         }
       }
       val matchingStarted = SystemClock.elapsedRealtime()
@@ -80,7 +80,8 @@ internal object ShelfPanorama {
                 if (candidate == triedReference && size == triedSize && facing == triedEdges) return@edge null
                 matchAlignment(
                   context, strip(index, size, from), strip(candidate, size, to),
-                  minimumOverlap, "photo ${index + 1} vs ${candidate + 1} $from/$to ${size}px", facing
+                  minimumOverlap, "stitch XFeat photo ${index + 1} vs ${candidate + 1} $from/$to ${size}px", facing,
+                  liveGeometry = false, minimumInlierRatio = 0.20
                 )?.let { alignment ->
                   preferredEdges = facing
                   candidate to alignment
@@ -94,19 +95,15 @@ internal object ShelfPanorama {
         val hintEdges = hint?.let { directionEdges(it.direction) }
         val hintSize = if (hint == null) null
           else if (hint.scale > STANDARD_FEATURE_MAX_SIZE) maxSize else featureSizes.first()
-        val reused = hint?.let {
-          restoreAlignment(images[index], images[it.reference], it.overlap, minimumOverlap)?.let { alignment ->
-            if (hintEdges != null) preferredEdges = hintEdges
-            Log.d("IRShelfPanorama", "Reused capture alignment for photo ${index + 1}")
-            it.reference to alignment
-          }
-        }
-        val hinted = reused ?: if (hint != null && hintEdges != null && hintSize != null) {
+        // Retain the capture hint as a priority for reference, direction and scale,
+        // but recompute its transform with the XFeat/LighterGlue stitch matcher.
+        val hinted = if (hint != null && hintEdges != null && hintSize != null) {
           val (from, to) = hintEdges
           val size = hintSize
           matchAlignment(
             context, strip(index, size, from), strip(hint.reference, size, to),
-            minimumOverlap, "photo ${index + 1} capture reference", hintEdges
+            minimumOverlap, "stitch XFeat photo ${index + 1} capture reference", hintEdges,
+            liveGeometry = false, minimumInlierRatio = 0.20
           )?.let {
             preferredEdges = hintEdges
             hint.reference to it
@@ -150,7 +147,8 @@ internal object ShelfPanorama {
   }
 
   private fun describeFeatures(
-    context: Context, scope: Mats, image: Mat, edge: Edge, maxSize: Int, live: Boolean = false, edgeFraction: Double = CAPTURE_EDGE_FRACTION
+    context: Context, scope: Mats, image: Mat, edge: Edge, maxSize: Int,
+    edgeFraction: Double = CAPTURE_EDGE_FRACTION
   ): Frame = Mats().use { scratch ->
     val bounds = captureEdgeBounds(image, edge, edgeFraction)
     val keys = scope.own(MatOfKeyPoint())
@@ -163,8 +161,7 @@ internal object ShelfPanorama {
       val input = if (scale < 1.0) scratch.mat().also {
         Imgproc.resize(strip, it, Size(), scale, scale, Imgproc.INTER_AREA)
       } else strip
-      if (live) ShelfLightGlue.describeLive(context, input, keys, descriptors)
-      else ShelfLightGlue.describe(context, input, keys, descriptors)
+      ShelfXFeatLighterGlue.describe(context, input, keys, descriptors)
       val scaleX = bounds.width.toDouble() / input.cols()
       val scaleY = bounds.height.toDouble() / input.rows()
       val points = keys.toArray()
@@ -199,12 +196,15 @@ internal object ShelfPanorama {
     }
     val edgeFraction = if (live && stronger) LIVE_RETRY_EDGE_FRACTION else CAPTURE_EDGE_FRACTION
     val key = ReferenceKey(reference, maxSize, featureMaxSize, edges.second, live, edgeFraction)
-    trace("reference cache hit=${referenceFrames.containsKey(key)} scale=$maxSize featureScale=$featureMaxSize edgeFraction=$edgeFraction")
+    trace("extractor=XFeat reference cache hit=${referenceFrames.containsKey(key)} scale=$maxSize featureScale=$featureMaxSize edgeFraction=$edgeFraction")
     val referenceStarted = android.os.SystemClock.elapsedRealtime()
     val referenceFrame = referenceFrames[key] ?: run {
       val next = Mats()
       val frame = try {
-        describeFeatures(context, next, decodeFrame(next, maxSize) { decode(true) }, edges.second, featureMaxSize, live, edgeFraction)
+        describeFeatures(
+        context, next, decodeFrame(next, maxSize) { decode(true) }, edges.second,
+        featureMaxSize, edgeFraction = edgeFraction
+      )
       } catch (error: Throwable) {
         next.close()
         throw error
@@ -223,18 +223,24 @@ internal object ShelfPanorama {
       val target = referenceFrame.frame
       val sourceStarted = android.os.SystemClock.elapsedRealtime()
       trace("reference preparation ms=${sourceStarted - referenceStarted}")
-      val source = describeFeatures(context, scope, decodeFrame(scope, maxSize) { decode(false) }, edges.first, featureMaxSize, live, edgeFraction)
-      trace("current photo preparation ms=${android.os.SystemClock.elapsedRealtime() - sourceStarted}")
+      val source = describeFeatures(
+        context, scope, decodeFrame(scope, maxSize) { decode(false) }, edges.first,
+        featureMaxSize, edgeFraction = edgeFraction
+      )
+      trace("current photo XFeat preparation ms=${android.os.SystemClock.elapsedRealtime() - sourceStarted}")
       val alignment = (if (live) {
         val liveAttempt = "live XFeat LighterGlue"
-        val initialPointLimit = if (stronger) ShelfLightGlue.FAST_POINTS else LIVE_MATCH_POINTS
-        align(context, source, target, minimumOverlap, liveAttempt, edges, initialPointLimit, trace, useLiveModel = true)
-          ?: if (stronger && max(source.descriptors.rows(), target.descriptors.rows()) > ShelfLightGlue.FAST_POINTS) {
-            trace("strong live retry: expanding point cap ${ShelfLightGlue.FAST_POINTS} -> ${ShelfLightGlue.MAX_POINTS}")
-            align(context, source, target, minimumOverlap, liveAttempt, edges, ShelfLightGlue.MAX_POINTS, trace, useLiveModel = true)
+        val initialPointLimit = if (stronger) ShelfXFeatLighterGlue.FAST_POINTS else LIVE_MATCH_POINTS
+        align(context, source, target, minimumOverlap, liveAttempt, edges, initialPointLimit, trace, liveGeometry = true)
+          ?: if (stronger && max(source.descriptors.rows(), target.descriptors.rows()) > ShelfXFeatLighterGlue.FAST_POINTS) {
+            trace("strong live retry: expanding point cap ${ShelfXFeatLighterGlue.FAST_POINTS} -> ${ShelfXFeatLighterGlue.MAX_POINTS}")
+            align(context, source, target, minimumOverlap, liveAttempt, edges, ShelfXFeatLighterGlue.MAX_POINTS, trace, liveGeometry = true)
           } else null
       } else {
-        matchAlignment(context, source, target, minimumOverlap, "capture LightGlue", edges, allowFullPointRetry, trace)
+        matchAlignment(
+          context, source, target, minimumOverlap, "saved capture XFeat LighterGlue", edges,
+          allowFullPointRetry, trace, liveGeometry = false, minimumInlierRatio = 0.20
+        )
       }) ?: return@use null
       scope.own(alignment.transform)
       val center = scope.own(MatOfPoint2f(Point(source.image.cols() / 2.0, source.image.rows() / 2.0)))
@@ -250,33 +256,6 @@ internal object ShelfPanorama {
       val normalized = DoubleArray(9) { i -> coefficients[i] * sourceScale[i % 3] / targetScale[i / 3] }
       Overlap(alignment.overlap, drift, alignment.confidence, normalized)
     }
-  }
-
-  private fun restoreAlignment(
-    source: Mat, target: Mat, overlap: Overlap, minimumOverlap: Double
-  ): Alignment? = Mats().use { scratch ->
-    val sourceScale = doubleArrayOf(source.cols().toDouble(), source.rows().toDouble(), 1.0)
-    val targetScale = doubleArrayOf(target.cols().toDouble(), target.rows().toDouble(), 1.0)
-    val values = DoubleArray(9) { i -> overlap.normalizedTransform[i] * targetScale[i / 3] / sourceScale[i % 3] }
-    if (values.any { !it.isFinite() }) return@use null
-
-    // A projective pole within the source frame makes this warp unsafe.
-    val depths = corners(source).map { values[6] * it.x + values[7] * it.y + values[8] }
-    if (!(depths.all { it > 1e-6 } || depths.all { it < -1e-6 })) return@use null
-
-    val transform = scratch.own(Mat(3, 3, CvType.CV_64F))
-    transform.put(0, 0, *values)
-    val projected = project(source, transform, scratch)
-    if (projected.toArray().any { !it.x.isFinite() || !it.y.isFinite() }) return@use null
-    val area = Imgproc.contourArea(projected, true)
-    if (area !in source.total() * 0.35..source.total() * 2.8) return@use null
-    val polygon = scratch.own(org.opencv.core.MatOfPoint(*projected.toArray()))
-    if (!Imgproc.isContourConvex(polygon)) return@use null
-    val targetCorners = scratch.own(MatOfPoint2f(*corners(target)))
-    val shared = Imgproc.intersectConvexConvex(projected, targetCorners, scratch.mat())
-    val percent = shared * 100.0 / min(area, target.total().toDouble())
-    if (!percent.isFinite() || percent < minimumOverlap) return@use null
-    Alignment(transform.clone(), percent.coerceAtMost(100.0), overlap.confidence)
   }
 
   private fun directionEdges(direction: String): Pair<Edge, Edge>? = when (direction) {
@@ -300,18 +279,23 @@ internal object ShelfPanorama {
 
   private fun matchAlignment(
     context: Context, source: Frame, target: Frame, minimumOverlap: Double,
-    attempt: String, edges: Pair<Edge, Edge>, allowFullPointRetry: Boolean = true, trace: ((String) -> Unit)? = null
+    attempt: String, edges: Pair<Edge, Edge>, allowFullPointRetry: Boolean = true,
+    trace: ((String) -> Unit)? = null, liveGeometry: Boolean = false,
+    minimumInlierRatio: Double = if (liveGeometry) 0.25 else 0.35
   ): Alignment? =
-    align(context, source, target, minimumOverlap, attempt, edges, ShelfLightGlue.FAST_POINTS, trace)
+    align(context, source, target, minimumOverlap, attempt, edges, ShelfXFeatLighterGlue.FAST_POINTS, trace,
+      liveGeometry, minimumInlierRatio)
       ?: if (allowFullPointRetry &&
-        max(source.descriptors.rows(), target.descriptors.rows()) > ShelfLightGlue.FAST_POINTS
+        max(source.descriptors.rows(), target.descriptors.rows()) > ShelfXFeatLighterGlue.FAST_POINTS
       ) {
-        align(context, source, target, minimumOverlap, attempt, edges, ShelfLightGlue.MAX_POINTS, trace)
+        align(context, source, target, minimumOverlap, attempt, edges, ShelfXFeatLighterGlue.MAX_POINTS, trace,
+          liveGeometry, minimumInlierRatio)
       } else null
 
   private fun align(
     context: Context, source: Frame, target: Frame, minimumOverlap: Double,
-    attempt: String, edges: Pair<Edge, Edge>, maxPoints: Int, trace: ((String) -> Unit)?, useLiveModel: Boolean = false
+    attempt: String, edges: Pair<Edge, Edge>, maxPoints: Int, trace: ((String) -> Unit)?,
+    liveGeometry: Boolean = false, minimumInlierRatio: Double = if (liveGeometry) 0.25 else 0.35
   ): Alignment? = Mats().use { scope ->
     fun reject(reason: String): Alignment? {
       trace?.invoke("cap=$maxPoints rejected: $reason")
@@ -324,24 +308,24 @@ internal object ShelfPanorama {
     val sourceKeys = source.keys.toArray()
     val targetKeys = target.keys.toArray()
     val started = android.os.SystemClock.elapsedRealtime()
-    val good = ShelfLightGlue.match(context, source.image, sourceKeys, source.descriptors,
-      target.image, targetKeys, target.descriptors, maxPoints, useLiveModel, edges.first == Edge.TOP)
+    val good = ShelfXFeatLighterGlue.match(context, source.image, sourceKeys, source.descriptors,
+      target.image, targetKeys, target.descriptors, maxPoints, edges.first == Edge.TOP)
       .sortedBy { it.distance }.distinctBy { it.trainIdx }
     val matchMs = android.os.SystemClock.elapsedRealtime() - started
-    trace?.invoke("${if (useLiveModel) "LighterGlue" else "LightGlue"} cap=$maxPoints ms=$matchMs matches=${good.size}")
-    Log.d("IRShelfPanorama", "$attempt LightGlue cap=$maxPoints took $matchMs ms")
+    trace?.invoke("LighterGlue cap=$maxPoints ms=$matchMs matches=${good.size}")
+    Log.d("IRShelfPanorama", "$attempt LighterGlue cap=$maxPoints took $matchMs ms")
     if (good.size < 12) return@use reject("only ${good.size} distinct matches")
     val from = scope.own(MatOfPoint2f(*good.map { sourceKeys[it.queryIdx].pt }.toTypedArray()))
     val to = scope.own(MatOfPoint2f(*good.map { targetKeys[it.trainIdx].pt }.toTypedArray()))
     val inliers = scope.mat()
-    val reprojectionThreshold = if (useLiveModel) 4.0 else 3.0
+    val reprojectionThreshold = if (liveGeometry) 4.0 else 3.0
     var homography = scope.own(Calib3d.findHomography(from, to, Calib3d.RANSAC, reprojectionThreshold, inliers))
     var count = if (homography.empty()) 0 else Core.countNonZero(inliers)
-    val minimumInlierRatio = if (useLiveModel) 0.25 else 0.35
     val requiredInliers = max(12, ceil(good.size * minimumInlierRatio).toInt())
-    if (count < requiredInliers && useLiveModel && maxPoints >= ShelfLightGlue.FAST_POINTS) {
-      // Stronger live passes have confidence-ranked matches. Estimate again
-      // from that ordering and validate against the full selected match set.
+    trace?.invoke("inlier gate: ${minimumInlierRatio * 100}% requires $requiredInliers/${good.size}")
+    if (count < requiredInliers && maxPoints >= ShelfXFeatLighterGlue.FAST_POINTS) {
+      // LighterGlue matches are confidence-ranked. Estimate again from that
+      // ordering and validate against the full selected match set.
       val rankedInliers = scope.mat()
       val ranked = scope.own(Calib3d.findHomography(from, to, Calib3d.USAC_PROSAC, reprojectionThreshold, rankedInliers))
       val rankedCount = if (ranked.empty()) 0 else Core.countNonZero(rankedInliers)
