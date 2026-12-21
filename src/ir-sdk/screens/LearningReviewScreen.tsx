@@ -67,7 +67,7 @@ function ZoomableReviewPhoto({ width, height, photoWidth, photoHeight, onTap, on
   editingBox?: { index: number; box: number[] };
   onAdjustBox: (index: number, box: number[]) => void;
   onBeginAdjustment: (index: number, original: number[]) => void;
-  children: React.ReactNode;
+  children: (scale: number) => React.ReactNode;
 }) {
   const [transform, setTransform] = useState(initialPhotoTransform);
   const current = useRef(initialPhotoTransform);
@@ -158,7 +158,7 @@ function ZoomableReviewPhoto({ width, height, photoWidth, photoHeight, onTap, on
           }}>
           <View collapsable={false} style={{ width, height, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
             <View pointerEvents="none" style={{ transform: [{ translateX: transform.x }, { translateY: transform.y }, { scale: transform.scale }] }}>
-              {children}
+              {children(transform.scale)}
             </View>
           </View>
         </TapGestureHandler>
@@ -315,7 +315,7 @@ function Region({ round, view, boxes, onPoint, onOpen, onSelect, selectedFlag, a
     else setSelections(previous => previous.map((box, position) => position === index ? adjusted : box));
   };
   const closePreview = () => setPreviewOpen(false);
-  const renderPhoto = (fullScreen = false) => <Pressable
+  const renderPhoto = (fullScreen = false, zoomScale = 1) => <Pressable
     accessibilityRole={onOpen || onSelect || allowProductSelection ? 'button' : undefined}
     accessibilityLabel={fullScreen ? 'Shelf photo. Tap a product to select it.'
       : allowProductSelection ? 'Open full-screen photo' : onOpen ? 'Open photo review' : undefined}
@@ -354,11 +354,11 @@ function Region({ round, view, boxes, onPoint, onOpen, onSelect, selectedFlag, a
       return <View key={id} pointerEvents="none" style={{
         position: 'absolute', left: `${box[0]! * 100}%`, top: `${box[1]! * 100}%`,
         width: `${(box[2]! - box[0]!) * 100}%`, height: `${(box[3]! - box[1]!) * 100}%`,
-        borderColor: highlighted ? '#ffce54' : '#16e6a1', borderWidth: highlighted ? 3 : 2,
+        borderColor: highlighted ? '#ffce54' : '#16e6a1', borderWidth: (highlighted ? 3 : 2) / zoomScale,
         backgroundColor: id >= 0 ? undefined : flagged ? 'rgba(255,206,84,0.18)' : 'rgba(22,230,161,0.08)',
       }}>
         {editing && boxCorners.map(({ left, top }) => <View key={String(left) + String(top)}
-          style={[styles.boxHandle, left ? { left: -5 } : { right: -5 }, top ? { top: -5 } : { bottom: -5 }]} />)}
+          style={[styles.boxHandle, { width: 8 / zoomScale, height: 8 / zoomScale, borderRadius: 4 / zoomScale, borderWidth: 1 / zoomScale }, left ? { left: -5 / zoomScale } : { right: -5 / zoomScale }, top ? { top: -5 / zoomScale } : { bottom: -5 / zoomScale }]} />)}
       </View>;
     })}
 
@@ -385,7 +385,7 @@ function Region({ round, view, boxes, onPoint, onOpen, onSelect, selectedFlag, a
                 adjustBox(boxIndex, original);
                 setSelectedBox(boxIndex);
               })}>
-              {renderPhoto(true)}
+              {zoomScale => renderPhoto(true, zoomScale)}
             </ZoomableReviewPhoto>}
             {!failed && !!selectionMessage && <View pointerEvents="none" style={{
               position: 'absolute', left: 12, right: 12, bottom: 12, padding: 8, borderRadius: 8, backgroundColor: '#162635',
@@ -409,10 +409,11 @@ function Region({ round, view, boxes, onPoint, onOpen, onSelect, selectedFlag, a
   </>;
 }
 
-function Question({ round, flag, draft, number, onSave, onOpenProductMaster, uploadedGtin, onSelectAnswer }: {
+function Question({ round, flag, draft, number, onSave, onOpenProductMaster, uploadedGtin, existingGtin, onSelectAnswer }: {
   onOpenProductMaster?: (round: ReviewRound, flag: ReviewFlag) => void;
   onSelectAnswer: (answer: string) => void;
   uploadedGtin?: string;
+  existingGtin?: boolean;
   number: number; round: ReviewRound; flag: ReviewFlag; draft: ReviewDraft;
   onSave: (answer: string, fields?: Record<string, unknown>, skip?: boolean) => Promise<void>;
 }) {
@@ -521,7 +522,10 @@ function Question({ round, flag, draft, number, onSave, onOpenProductMaster, upl
     </>}
     {!!(uploadedGtin || scannedGtin) && <View style={styles.relatedCard}>
       <Text style={styles.savedStatus}>Scanned barcode: {uploadedGtin || scannedGtin}</Text>
-      <Text style={styles.caption}>{uploadedGtin ? 'Product uploaded successfully. Barcode answer saved for submission.' : 'Barcode scanned. Confirm your answer before submitting.'}</Text>
+      <Text style={styles.caption}>{existingGtin
+        ? 'This product already exists. GTIN answer saved for submission.'
+        : uploadedGtin ? 'Product uploaded successfully. Barcode answer saved for submission.'
+          : 'Barcode scanned. Confirm your answer before submitting.'}</Text>
     </View>}
     <Modal visible={scannerOpen} animationType="slide" presentationStyle="fullScreen"
       supportedOrientations={['portrait', 'landscape']} onRequestClose={() => setScannerOpen(false)}>
@@ -536,7 +540,7 @@ function Question({ round, flag, draft, number, onSave, onOpenProductMaster, upl
 function LearningReviewContent({ route, navigation, onOpenProductMaster, onAllReviewsComplete }: {
   onAllReviewsComplete?: () => void;
   onOpenProductMaster?: (round: ReviewRound, flag: ReviewFlag) => void;
-  route: { params?: { rounds?: ReviewRound[]; allReviewRounds?: ReviewRound[]; sessionIndex?: number; selectedImage?: string; showSessions?: boolean; learningScanResult?: { session_id: string; round: number; flag_id: string; gtin: string; uploaded: boolean; upload_id?: string } } };
+  route: { params?: { rounds?: ReviewRound[]; allReviewRounds?: ReviewRound[]; sessionIndex?: number; selectedImage?: string; showSessions?: boolean; learningScanResult?: { session_id: string; round: number; flag_id: string; gtin: string; uploaded: boolean; existing?: boolean; upload_id?: string } } };
   navigation: { goBack(): void; navigate(name: string, params: Record<string, unknown>): void;
     addListener?(event: 'focus', callback: () => void): () => void };
 }) {
@@ -562,7 +566,7 @@ function LearningReviewContent({ route, navigation, onOpenProductMaster, onAllRe
   const activeFlag = photoFlags.find(flag => flag.flag_id === selectedFlag && !completed(flag)) ?? photoFlags.find(flag => !completed(flag));
   const returnedScan = route.params?.learningScanResult;
   useEffect(() => {
-    if (returnedScan?.uploaded && returnedScan.session_id === round?.session_id && returnedScan.round === round?.round) {
+    if ((returnedScan?.uploaded || returnedScan?.existing) && returnedScan.session_id === round?.session_id && returnedScan.round === round?.round) {
       setSelectedFlag(returnedScan.flag_id);
     }
   }, [returnedScan, round]);
@@ -575,10 +579,10 @@ function LearningReviewContent({ route, navigation, onOpenProductMaster, onAllRe
     draftRef.current = undefined;
     const reload = () => { if (round) loadReviewDraft(round).then(async value => {
       const scan = route.params?.learningScanResult;
-      if (scan?.uploaded && scan.session_id === round.session_id && scan.round === round.round && scan.gtin &&
+      if ((scan?.uploaded || scan?.existing) && scan.session_id === round.session_id && scan.round === round.round && scan.gtin &&
         round.flags.flags.some(flag => flag.flag_id === scan.flag_id && flag.answers.includes('scan_barcode'))) {
         const uploadId = scan.upload_id ?? `${scan.flag_id}:${scan.gtin}`;
-        // Apply each upload result once so returning to the screen cannot overwrite a later answer.
+        // Apply each returned scan once so revisiting the screen cannot overwrite a later answer.
         if (!value.applied_barcode_uploads?.includes(uploadId)) {
           value = { ...value, at_store: true, applied_barcode_uploads: [...(value.applied_barcode_uploads ?? []), uploadId], answers: [
             ...value.answers.filter(answer => answer.flag_id !== scan.flag_id),
@@ -704,7 +708,9 @@ function LearningReviewContent({ route, navigation, onOpenProductMaster, onAllRe
           })}
           {selectedImage && !activeFlag && <Text style={styles.status}>All products in this photo have been reviewed.</Text>}
           {selectedImage && flags.filter(flag => flag.flag_id === activeFlag?.flag_id).map(flag => <Question key={round.session_id + flag.flag_id}
-            uploadedGtin={returnedScan?.uploaded && returnedScan.session_id === round.session_id && returnedScan.round === round.round && returnedScan.flag_id === flag.flag_id ? returnedScan.gtin : undefined} onOpenProductMaster={onOpenProductMaster} number={round.flags.flags.indexOf(flag) + 1} round={round} flag={flag} draft={draft}
+          uploadedGtin={(returnedScan?.uploaded || returnedScan?.existing) && returnedScan.session_id === round.session_id && returnedScan.round === round.round && returnedScan.flag_id === flag.flag_id ? returnedScan.gtin : undefined}
+            existingGtin={returnedScan?.existing === true && returnedScan.session_id === round.session_id && returnedScan.round === round.round && returnedScan.flag_id === flag.flag_id}
+            onOpenProductMaster={onOpenProductMaster} number={round.flags.flags.indexOf(flag) + 1} round={round} flag={flag} draft={draft}
             onSelectAnswer={answer => setSelectedAnswer({ flagId: flag.flag_id, answer })} onSave={(answer, fields, skip) => save(flag, answer, fields, skip)} />)}
         </View>;
       })}

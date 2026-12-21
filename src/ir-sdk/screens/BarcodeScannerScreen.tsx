@@ -23,6 +23,7 @@ function getGtinValidationError(value: string) {
 
 export function BarcodeScannerScreen({
   onScanned,
+  onExistingGtin,
   onClose,
   gtinListUrl,
   gtinProjectId,
@@ -34,6 +35,7 @@ export function BarcodeScannerScreen({
     existing?: boolean,
     barcodeImageUri?: string
   ) => void;
+  onExistingGtin?: (gtin: string) => void;
   onClose: () => void;
   gtinListUrl?: string;
   gtinProjectId?: string;
@@ -79,6 +81,10 @@ export function BarcodeScannerScreen({
         gtinProjectId
       );
       if (result.exists) {
+        if (onExistingGtin) {
+          onExistingGtin(value);
+          return;
+        }
         setDuplicateBarcodeImageUri(barcodeImageUri || '');
         setDuplicateGtin(value);
         return;
@@ -120,6 +126,10 @@ export function BarcodeScannerScreen({
     }
     setPendingGtin('');
     if (pendingGtinExists) {
+      if (onExistingGtin) {
+        onExistingGtin(value);
+        return;
+      }
       setDuplicateBarcodeImageUri(pendingBarcodeImageUri);
       setDuplicateGtin(value);
       return;

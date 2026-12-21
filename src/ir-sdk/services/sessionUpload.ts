@@ -55,10 +55,13 @@ type UploadTarget = {
   upload_url: string;
 };
 
+type LogUploadTarget = { object_key: string; upload_url: string; log_url: string };
+
 type UploadBatch = {
   batch_id: string;
   createdAt: number;
   uploads: UploadTarget[];
+  log_upload?: LogUploadTarget;
 };
 
 type StartUploadResponse = {
@@ -66,6 +69,7 @@ type StartUploadResponse = {
   batch_id: string;
   image_count: number;
   uploads: UploadTarget[];
+  log_upload?: LogUploadTarget;
 };
 
 export type SessionUploadOptions = {
@@ -74,6 +78,8 @@ export type SessionUploadOptions = {
   user_id: string;
   /** Username to send when confirming the upload. */
   user_name?: string;
+  /** Camera diagnostics attached to this session's confirm request. */
+  camera_log?: string;
   store_id: string;
   project_id: string;
   app_id: string;
@@ -112,6 +118,8 @@ export type SessionUploadOptions = {
   competitor_gtin_project_id?: string;
   /** GTINs already present in the host app's captured-products list. */
   competitor_captured_gtins?: string[];
+  /** Return an already registered GTIN to the learning question without recapturing photos. */
+  return_existing_gtin_to_host?: boolean;
 };
 
 type GeolocationService = {
@@ -361,6 +369,7 @@ export type SessionImageUrls = string[] & {
   queued?: boolean;
   uploadStatus?: 'pending' | 'uploaded' | 'captured';
   existingGtin?: boolean;
+  gtinOnly?: boolean;
 };
 
 const sessionResult = (urls: string[], batchId?: string): SessionImageUrls => {
@@ -720,6 +729,9 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
       body: JSON.stringify({
         image_count: imageCount,
         ...(job.options.batch_id ? { batch_id: job.options.batch_id } : {}),
+        ...(job.options.camera_log && job.options.user_id && job.options.store_id
+          ? { log_filename: `${job.options.user_id}_${job.options.store_id}.txt` }
+          : {}),
       }),
     }
   );
@@ -738,6 +750,7 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   const batch = {
     batch_id: result.batch_id,
     uploads: result.uploads,
+    log_upload: result.log_upload,
     createdAt: Date.now(),
   };
   job.batch = batch;
@@ -874,6 +887,14 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
             }
             await checkpointUpload(target.object_key);
           } catch (error) {
+            console.error('[IR SDK][Session Upload] Image upload failed', {
+              batchId: batch.batch_id,
+              jobId: job.id,
+              imageIndex: index + 1,
+              objectKey: target.object_key,
+              attempt: job.attempts,
+              error: error instanceof Error ? error.message : String(error),
+            });
             uploadErrors.push(error);
           }
         }
@@ -894,6 +915,30 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
       if (job.panoramaSourceUris && panoramaTarget && !uploadedKeys.has(panoramaTarget.object_key)) {
         await uploadPanorama(job.panoramaSourceUris, panoramaTarget, job.images[0]?.orientation ?? job.options.capture_orientation);
         await checkpointUpload(panoramaTarget.object_key);
+      }
+
+      let cameraLogUrl: string | undefined;
+      if (job.options.camera_log && batch.log_upload) {
+        try {
+          const logResponse = await sdkFetch(batch.log_upload.upload_url, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+            body: job.options.camera_log,
+          });
+          if (!logResponse.ok) {
+            throw new Error(`Uploading camera log failed with HTTP ${logResponse.status}.`);
+          }
+          cameraLogUrl = batch.log_upload.log_url;
+          console.info('[IR SDK][Session Upload] Camera log uploaded', {
+            objectKey: batch.log_upload.object_key,
+          });
+        } catch (error) {
+          // Camera diagnostics are optional. A log upload failure must not keep
+          // successfully uploaded IR images from reaching the confirm request.
+          console.warn('[IR SDK][Session Upload] Camera log upload failed; continuing with image confirmation', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
 
       const authSession = await getSDKAuthSession();
@@ -947,6 +992,7 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
         category_name: job.options.category_name,
         sub_category: job.options.sub_category,
         shelf_type: job.options.shelf_type,
+        ...(cameraLogUrl ? { log: cameraLogUrl } : {}),
         images_list: captureTargets.map(({ object_key }, index) => {
           const image = job.images[index];
           const direction = image?.captureMetadata?.direction;
@@ -964,11 +1010,13 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
                 : direction === 'left'
                   ? 3
                   : 0;
-          const position =
+          const rawPosition =
             image?.captureMetadata?.position ??
             (index === 0
-              ? [0, 0, 0]
-              : [index, 0, directionCode]);
+              ? [0, 0, 0, 1]
+              : [index, 0, directionCode, 1]);
+          // Older resumed capture progress may still contain [column, row, direction].
+          const position = rawPosition.length >= 4 ? rawPosition : [...rawPosition, 1];
           return {
             object_key,
             ...(latitude !== undefined ? { latitude } : {}),
@@ -1062,6 +1110,14 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
 
 async function recordFailure(job: StoredSessionUpload, error: unknown) {
   job.lastError = error instanceof Error ? error.message : String(error);
+  console.error('[IR SDK][Session Upload] Upload failed; queued for retry', {
+    jobId: job.id,
+    batchId: job.batch?.batch_id || job.options.batch_id,
+    attempt: job.attempts,
+    imageCount: job.images.length,
+    uploadedImageCount: job.uploadedObjectKeys?.length ?? 0,
+    error: job.lastError,
+  });
   if (/^Uploading (?:image \d+|panorama) failed with HTTP 403/.test(job.lastError)) {
     job.batch = undefined;
   }
@@ -1208,16 +1264,27 @@ export async function getSessionUploadImageStatuses(): Promise<
     readCompetitorHistory(),
   ]);
   const pending = jobs.flatMap((job) =>
-    job.images.map(({ imageUri }, index) => ({
-      id: `${job.id}-${index}`,
-      jobId: job.id,
-      imageUri,
-      status: job.lastError ? ('failed' as const) : ('pending' as const),
-      batchId: job.batch?.batch_id || job.options.batch_id,
-      createdAt: job.createdAt,
-      lastError: job.lastError,
-      source: 'session' as const,
-    }))
+    {
+      const uploadedKeys = new Set(job.uploadedObjectKeys ?? []);
+      return job.images.map(({ imageUri }, index) => {
+        const objectKey = job.batch?.uploads[index]?.object_key;
+        const uploaded = Boolean(objectKey && uploadedKeys.has(objectKey));
+        return {
+          id: `${job.id}-${index}`,
+          jobId: job.id,
+          imageUri,
+          status: uploaded
+            ? ('uploaded' as const)
+            : job.lastError
+              ? ('failed' as const)
+              : ('pending' as const),
+          batchId: job.batch?.batch_id || job.options.batch_id,
+          createdAt: job.createdAt,
+          ...(!uploaded && job.lastError ? { lastError: job.lastError } : {}),
+          source: 'session' as const,
+        };
+      });
+    }
   );
   const competitorPending = competitorJobs.flatMap((job) =>
     job.images.map(({ imageUri }, index) => ({

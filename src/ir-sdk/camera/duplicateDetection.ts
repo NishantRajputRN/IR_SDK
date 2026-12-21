@@ -65,8 +65,12 @@ export async function fingerprintImage(image: Awaited<ReturnType<typeof loadImag
   return String.fromCharCode(...luminance);
 }
 
-// Use the luminance samples already decoded for duplicate detection.
-export function isSeverelyBlurry(fingerprint: string): boolean {
+// Keep the live capture check cheap by measuring sharpness on the same 32x32
+// luminance sample already used for duplicate detection.
+export const FAST_BLUR_VARIANCE_THRESHOLD = 12;
+
+export function fastBlurVariance(fingerprint: string): number {
+  if (fingerprint.length !== SIZE * SIZE) return 0;
   let sum = 0;
   let sumSquares = 0;
   for (let y = 1; y < SIZE - 1; y++) {
@@ -80,7 +84,11 @@ export function isSeverelyBlurry(fingerprint: string): boolean {
     }
   }
   const count = (SIZE - 2) ** 2;
-  return sumSquares / count - (sum / count) ** 2 < 12;
+  return sumSquares / count - (sum / count) ** 2;
+}
+
+export function isSeverelyBlurry(fingerprint: string): boolean {
+  return fastBlurVariance(fingerprint) < FAST_BLUR_VARIANCE_THRESHOLD;
 }
 
 function matchingArea(first: string, second: string, dx: number, dy: number): number {

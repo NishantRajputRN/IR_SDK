@@ -261,6 +261,9 @@ export const IRLogin = {
       retryPendingSkuRegistrations(),
     ]);
   },
+  async retryPendingIRImageUploads() {
+    await retryPendingSessionUploads();
+  },
   getPendingUploads: getPendingSessionUploads,
   async getUploadImageStatuses() {
     const [sessionImages, skuTrainingImages] = await Promise.all([
@@ -451,7 +454,7 @@ export function IRSessionHost() {
     }
     const uploadedImageUrls = await uploadSessionImages(
       imagesToUpload,
-      session.options,
+      { ...session.options, camera_log: captureProgress.cameraLog },
       captureProgress
     );
     finishSession(uploadedImageUrls);
@@ -492,6 +495,14 @@ export function IRSessionHost() {
         >
         {session?.options.competitor_mode && !competitorGtin ? (
           <BarcodeScannerScreen
+            onExistingGtin={session.options.return_existing_gtin_to_host ? (gtin) => {
+              console.info('[IR SDK][Competitor GTIN] Returning existing GTIN to host', { gtin });
+              const result = [] as SessionImageUrls;
+              result.gtin = gtin;
+              result.existingGtin = true;
+              result.gtinOnly = true;
+              finishSession(result);
+            } : undefined}
             onScanned={(gtin, existing, barcodeImageUri) => {
               setCompetitorExistingGtin(Boolean(existing));
               setCompetitorGtin(gtin);

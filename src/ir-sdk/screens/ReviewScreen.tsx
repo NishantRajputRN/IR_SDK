@@ -21,9 +21,23 @@ export function ReviewScreen() {
   const { width, height } = useWindowDimensions();
   const landscape = width > height;
   const { capturedImages, goToStep, metadata, onClose, undoLastCapture } = useAudit();
-  const [selectedIndex, setSelectedIndex] = useState(
-    Math.max(0, capturedImages.length - 1)
+  const stackGroups = useMemo(() => {
+    const groups = new Map<number, Array<{ image: typeof capturedImages[number]; index: number }>>();
+    capturedImages.forEach((image, index) => {
+      const stackId = Math.max(1, Number(image.captureMetadata?.position?.[3]) || 1);
+      const images = groups.get(stackId) ?? [];
+      images.push({ image, index });
+      groups.set(stackId, images);
+    });
+    return [...groups.entries()].map(([stackId, images]) => ({ stackId, images }));
+  }, [capturedImages]);
+  const [selectedStackId, setSelectedStackId] = useState(() =>
+    Math.max(1, Number(capturedImages[capturedImages.length - 1]?.captureMetadata?.position?.[3]) || 1)
   );
+  const selectedStack = stackGroups.find(group => group.stackId === selectedStackId) ?? stackGroups[stackGroups.length - 1];
+  const selectedStackPosition = Math.max(0, stackGroups.findIndex(group => group.stackId === selectedStack?.stackId));
+  const selectedStackImages = selectedStack?.images ?? [];
+  const [selectedIndex, setSelectedIndex] = useState(Math.max(0, capturedImages.length - 1));
   const [message, setMessage] = useState<string>();
   const [stitching, setStitching] = useState(false);
   useEffect(() => {
@@ -31,15 +45,44 @@ export function ReviewScreen() {
     const timeout = setTimeout(() => setMessage(undefined), 5000);
     return () => clearTimeout(timeout);
   }, [message, stitching]);
-  const [panoramaUri, setPanoramaUri] = useState<string>();
+  const [panoramaUris, setPanoramaUris] = useState<Record<number, string>>({});
   const [showPanorama, setShowPanorama] = useState(false);
   const [showUndoDialog, setShowUndoDialog] = useState(false);
+  const selectStackAt = (position: number) => {
+    const group = stackGroups[position];
+    if (!group || stitching) return;
+    setSelectedStackId(group.stackId);
+    setSelectedIndex(group.images[0]?.index ?? 0);
+    setShowPanorama(false);
+  };
   const stitchInProgress = useRef(false);
-  const autoPreviewStarted = useRef(false);
+  const selectedStackIdRef = useRef(selectedStack?.stackId);
+  selectedStackIdRef.current = selectedStack?.stackId;
+  const autoPreviewStarted = useRef(new Set<number>());
+  const selectedPanoramaUri = selectedStack ? panoramaUris[selectedStack.stackId] : undefined;
   const canPreviewPanorama = Platform.OS === 'android' &&
-    metadata.shelfType === 'shelf' && capturedImages.length > 1;
-  const displayedUri = showPanorama ? panoramaUri : capturedImages[selectedIndex]?.imageUri;
-  const photoCount = capturedImages.length;
+    metadata.shelfType === 'shelf' && selectedStackImages.length > 1;
+  const selectedImage = capturedImages[selectedIndex];
+  const displayedUri = showPanorama ? selectedPanoramaUri : selectedImage?.imageUri;
+  const photoCount = selectedStackImages.length;
+
+  useEffect(() => {
+    if (!selectedStack) return;
+    if (selectedStack.stackId !== selectedStackId) {
+      setSelectedStackId(selectedStack.stackId);
+      setSelectedIndex(selectedStackImages[0]?.index ?? 0);
+      setShowPanorama(false);
+      return;
+    }
+    if (!selectedStackImages.some(item => item.index === selectedIndex)) {
+      setSelectedIndex(selectedStackImages[0]?.index ?? 0);
+      setShowPanorama(false);
+    }
+  }, [selectedStack, selectedStackId, selectedStackImages, selectedIndex]);
+  useEffect(() => {
+    setPanoramaUris({});
+    setShowPanorama(false);
+  }, [capturedImages]);
   const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0 });
   const zoomRef = useRef(zoom);
   const viewport = useRef({ width: 0, height: 0 });
@@ -102,42 +145,47 @@ export function ReviewScreen() {
         if (pinched || start.scale > 1 || showPanorama || photoCount < 2 ||
             Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy)) return;
         const direction = dx < 0 ? 1 : -1;
-        setSelectedIndex((index) => Math.max(0, Math.min(photoCount - 1, index + direction)));
+        const currentPosition = selectedStackImages.findIndex(item => item.index === selectedIndex);
+        const nextPosition = Math.max(0, Math.min(photoCount - 1, currentPosition + direction));
+        setSelectedIndex(selectedStackImages[nextPosition]?.index ?? selectedIndex);
       },
     });
-  }, [photoCount, showPanorama]);
+  }, [photoCount, selectedStackImages, selectedIndex, showPanorama]);
 
   const previewPanorama = useCallback(async () => {
-    if (stitchInProgress.current) return;
-    if (panoramaUri) {
+    if (stitchInProgress.current || !selectedStack || selectedStackImages.length < 2) return;
+    const cachedPanorama = panoramaUris[selectedStack.stackId];
+    if (cachedPanorama) {
       setShowPanorama(true);
       return;
     }
     stitchInProgress.current = true;
     setStitching(true);
-    setMessage('Stitching shelf photos…');
+    setMessage(`Stitching Partial Capture - ${selectedStack.stackId}…`);
     try {
       const result = await imageProcessing.stitchImages(
-        capturedImages.map(({ imageUri }) => imageUri),
+        selectedStackImages.map(({ image }) => image.imageUri),
         SHELF_PANORAMA_MIN_OVERLAP_PERCENT,
-        capturedImages[0]?.orientation
+        selectedStackImages[0]?.image.orientation
       );
-      setPanoramaUri(result.combinedImagePath);
-      setShowPanorama(true);
-      setMessage(undefined);
+      setPanoramaUris(current => ({ ...current, [selectedStack.stackId]: result.combinedImagePath }));
+      if (selectedStackIdRef.current === selectedStack.stackId) {
+        setShowPanorama(true);
+        setMessage(undefined);
+      }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to stitch these photos.');
     } finally {
       stitchInProgress.current = false;
       setStitching(false);
     }
-  }, [capturedImages, panoramaUri]);
+  }, [panoramaUris, selectedStack, selectedStackImages]);
 
   useEffect(() => {
-    if (!canPreviewPanorama || autoPreviewStarted.current) return;
-    autoPreviewStarted.current = true;
+    if (!canPreviewPanorama || !selectedStack || autoPreviewStarted.current.has(selectedStack.stackId)) return;
+    autoPreviewStarted.current.add(selectedStack.stackId);
     void previewPanorama();
-  }, [canPreviewPanorama, previewPanorama]);
+  }, [canPreviewPanorama, previewPanorama, selectedStack]);
 
   const closeReview = () => {
     if (capturedImages.length > 0) goToStep('camera');
@@ -153,11 +201,16 @@ export function ReviewScreen() {
     setShowUndoDialog(false);
     if (!undoLastCapture) return;
     undoLastCapture();
-    setPanoramaUri(undefined);
+    setPanoramaUris({});
     setShowPanorama(false);
     setMessage(undefined);
     if (capturedImages.length === 1) goToStep('camera');
-    else setSelectedIndex((index) => Math.min(index, capturedImages.length - 2));
+    else {
+      const nextImage = capturedImages[capturedImages.length - 2];
+      const nextStackId = Math.max(1, Number(nextImage?.captureMetadata?.position?.[3]) || 1);
+      setSelectedStackId(nextStackId);
+      setSelectedIndex(capturedImages.length - 2);
+    }
   };
 
   return (
@@ -180,7 +233,7 @@ export function ReviewScreen() {
         </View>
         {showPanorama && (
           <View pointerEvents="none" style={styles.panoramaTitle}>
-            <Text style={styles.counter}>Shelf panorama</Text>
+            <Text style={styles.counter}>Partial Capture - {selectedStack?.stackId} panorama</Text>
           </View>
         )}
         {showPanorama && !!displayedUri && (
@@ -248,18 +301,39 @@ export function ReviewScreen() {
 
       <View style={[
         styles.bottomPanel,
+        !landscape && stackGroups.length > 0 && styles.bottomPanelWithStacks,
         landscape && styles.sidePanel,
+        landscape && stackGroups.length > 1 && styles.sidePanelWithStacks,
       ]}>
+        {stackGroups.length > 0 && (
+          <View style={styles.stackPager}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Previous Partial Capture stack"
+              disabled={stitching || selectedStackPosition <= 0}
+              onPress={() => selectStackAt(selectedStackPosition - 1)}
+              style={[styles.stackPagerArrow, (stitching || selectedStackPosition <= 0) && styles.stackPagerArrowDisabled]}>
+              <Text style={styles.stackPagerArrowText}>‹</Text>
+            </Pressable>
+            <Text accessibilityLiveRegion="polite" style={styles.stackPagerCount}>
+              {selectedStackPosition + 1} / {stackGroups.length}
+            </Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Next Partial Capture stack"
+              disabled={stitching || selectedStackPosition >= stackGroups.length - 1}
+              onPress={() => selectStackAt(selectedStackPosition + 1)}
+              style={[styles.stackPagerArrow, (stitching || selectedStackPosition >= stackGroups.length - 1) && styles.stackPagerArrowDisabled]}>
+              <Text style={styles.stackPagerArrowText}>›</Text>
+            </Pressable>
+          </View>
+        )}
         <ScrollView
           horizontal={!landscape}
           style={styles.thumbnailScroller}
           contentContainerStyle={landscape ? styles.thumbnailColumn : styles.thumbnailRow}
           showsHorizontalScrollIndicator={false}
         >
-          {capturedImages.map((image, index) => (
+          {selectedStackImages.map(({ image, index }, stackImageIndex) => (
             <Pressable
               key={`${image.imageUri}-${index}`}
-              accessibilityLabel={`View captured image ${index + 1}`}
+              accessibilityLabel={`View Partial Capture ${selectedStack?.stackId}, image ${stackImageIndex + 1}`}
               accessibilityRole="button"
               accessibilityState={{ selected: !showPanorama && index === selectedIndex }}
               onPress={() => {
@@ -276,7 +350,7 @@ export function ReviewScreen() {
                 source={{ uri: image.imageUri }}
                 style={styles.thumbnail}
               />
-              <Text style={styles.thumbnailNumber}>{index + 1}</Text>
+              <Text style={styles.thumbnailNumber}>{stackImageIndex + 1}</Text>
             </Pressable>
           ))}
         </ScrollView>
@@ -379,6 +453,8 @@ const styles = StyleSheet.create({
     width: 66, paddingHorizontal: 4, marginTop: 0, borderRadius: 12, flexDirection: 'column',
     alignItems: 'stretch',
   },
+  sidePanelWithStacks: { width: 90 },
+  bottomPanelWithStacks: { minHeight: 124, flexDirection: 'column', alignItems: 'stretch' },
   thumbnailColumn: { alignItems: 'center', gap: 3 },
   viewer: {
     flex: 1,
@@ -394,6 +470,11 @@ const styles = StyleSheet.create({
   },
   panoramaZoomLabel: { color: '#fff', fontSize: 24 },
   image: { width: '100%', height: '100%' },
+  stackPager: { height: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 0, marginBottom: 8 },
+  stackPagerArrow: { width: 26, height: 34, marginHorizontal: -4, alignItems: 'center', justifyContent: 'center' },
+  stackPagerArrowDisabled: { opacity: 0.4 },
+  stackPagerArrowText: { color: '#fff', fontSize: 27, lineHeight: 30, fontWeight: '600' },
+  stackPagerCount: { minWidth: 34, color: '#fff', fontSize: 15, fontWeight: '800', textAlign: 'center' },
   bottomPanel: {
     minHeight: 76,
     marginTop: 6,

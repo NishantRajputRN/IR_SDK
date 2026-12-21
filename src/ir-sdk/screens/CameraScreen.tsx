@@ -29,6 +29,7 @@ import {
   SHELF_MAX_LIVE_OVERLAP_PERCENT,
   SHELF_PANORAMA_MIN_OVERLAP_PERCENT,
 } from '../native/ImageProcessing';
+import { imageProcessing } from '../native/ImageProcessing';
 import { CameraOverlay } from '../components/CameraOverlay';
 import { ActionButton } from '../components/ui';
 import { useAlignment } from '../hooks/useAlignment';
@@ -37,6 +38,8 @@ import { captureShelfPhoto, ensureCapturedPhotoExifOrientation } from '../camera
 import {
   createImageFingerprint,
   DUPLICATE_SIMILARITY_THRESHOLD,
+  FAST_BLUR_VARIANCE_THRESHOLD,
+  fastBlurVariance,
   imageSimilarity,
   isSeverelyBlurry,
   verifyDuplicateMatch,
@@ -60,7 +63,9 @@ function toLocalIsoTimestamp(date: Date) {
 }
 
 const ENABLE_SHELF_BLUR_AND_DUPLICATE_CHECKS = false;
+const CAMERA_BLUR_VARIANCE_THRESHOLD = 120;
 const MIN_AUTO_CAPTURE_OVERLAP_PERCENT = 20;
+const LIVE_OVERLAP_CHECK_INTERVAL_MS = 500;
 
 function encodePreviewPixels(pixels: Uint8Array): string {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -99,6 +104,8 @@ export function CameraScreen() {
     undoLastCapture,
     resumedImageCount,
     captureDirection,
+    captureStackIndex,
+    startNewCaptureStack,
     captureFlowLocked,
     overlapGuideImageUri,
     recaptureReferenceUri,
@@ -110,6 +117,11 @@ export function CameraScreen() {
   const { hasPermission, requestPermission } = useCameraPermission();
   const devices = useCameraDevices();
   const camera = useRef<CameraRef>(null);
+  const [cameraPosition, setCameraPosition] = useState<'back' | 'front'>('back');
+  const [requestedCameraZoom, setRequestedCameraZoom] = useState<number>();
+  const [cameraSwitching, setCameraSwitching] = useState(false);
+  const cameraSwitchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const partialCaptureNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const captureFlash = useRef(new Animated.Value(0)).current;
   useEffect(() => () => captureFlash.stopAnimation(), [captureFlash]);
   const [flash, setFlash] = useState<'off' | 'on'>('off');
@@ -149,7 +161,17 @@ export function CameraScreen() {
   }>();
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
-  const device = devices.find((item) => item.position === 'back') ?? devices[0];
+  const device = devices.find((item) => item.position === cameraPosition) ??
+    devices.find((item) => item.position === 'back') ?? devices[0];
+  const savedCaptureZoom = Number(capturedImages[0]?.captureMetadata?.zoomLevel);
+  const initialCameraZoom = Number.isFinite(savedCaptureZoom) && savedCaptureZoom > 0
+    ? savedCaptureZoom
+    : 1;
+  const cameraZoom = device
+    ? Math.max(device.minZoom, Math.min(device.maxZoom, requestedCameraZoom ?? initialCameraZoom))
+    : 1;
+  const canSwitchCamera = devices.some((item) => item.position === 'front') &&
+    devices.some((item) => item.position === 'back');
   const compatibilityKey = device
     ? `ir-sdk-camera-balanced:${Platform.OS}:${Platform.Version}:${device.id}`
     : undefined;
@@ -167,13 +189,18 @@ export function CameraScreen() {
     });
     return () => { cancelled = true; };
   }, [compatibilityKey]);
-  const qualityPrioritization = device?.supportsSpeedQualityPrioritization && !balancedFallback
-    ? 'speed' : 'balanced';
+  const qualityPrioritization = device?.position === 'front'
+    ? 'balanced'
+    : device?.supportsSpeedQualityPrioritization && !balancedFallback
+      ? 'speed'
+      : 'balanced';
   const [cameraAttempt, setCameraAttempt] = useState(0);
   const retryPending = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => {
     if (retryTimer.current) clearTimeout(retryTimer.current);
+    if (cameraSwitchTimer.current) clearTimeout(cameraSwitchTimer.current);
+    if (partialCaptureNoticeTimer.current) clearTimeout(partialCaptureNoticeTimer.current);
   }, []);
   useEffect(() => {
     if (Platform.OS !== 'android' || !hasPermission || !device ||
@@ -199,7 +226,9 @@ export function CameraScreen() {
 
   const targetResolution = useMemo(() => {
     const supported = device?.getSupportedResolutions('photo') ?? [];
-    const maximumArea = [12_000_000, 3_100_000, 1_000_000][cameraAttempt] ?? 1_000_000;
+    const maximumArea = device?.position === 'front'
+      ? ([3_100_000, 1_000_000, 500_000][cameraAttempt] ?? 500_000)
+      : ([12_000_000, 3_100_000, 1_000_000][cameraAttempt] ?? 1_000_000);
     const standard = supported.filter(size => size.width * size.height <= maximumArea);
     const candidates = standard.length ? standard : supported;
     return candidates.reduce<{ width: number; height: number } | undefined>(
@@ -243,11 +272,16 @@ export function CameraScreen() {
       ? 'landscape'
       : 'portrait';
   const lastCapturedImage = capturedImages[capturedImages.length - 1];
+  const previousImageInStack = [...capturedImages].reverse().find(image =>
+    (Number(image.captureMetadata?.position?.[3]) || 1) === captureStackIndex
+  );
+  const currentStackHasCapture = Boolean(previousImageInStack);
+  const partialCaptureDisabled = !cameraReady || busy || uploading || !currentStackHasCapture;
   const alignment = useAlignment(
     hasPermission && cameraInForeground && !uploading,
     captureOrientation,
     captureOrientation === 'landscape'
-      ? lastCapturedImage?.captureMetadata?.landscapePitchBaseline
+      ? previousImageInStack?.captureMetadata?.landscapePitchBaseline
       : undefined
   );
   const alignmentRef = useRef(alignment);
@@ -255,13 +289,14 @@ export function CameraScreen() {
   const wrongOrientation =
     orientationSelected &&
     (orientation === 'landscape' ? deviceIsPortrait : deviceIsLandscape);
-  const previousImageUri = lastCapturedImage?.imageUri;
+  const previousImageUri = previousImageInStack?.imageUri;
   const recaptureGuideUri =
     capturedImages.length === 0 ? recaptureReferenceUri : undefined;
   const ghostImageUri = overlapGuideImageUri ?? previousImageUri ?? recaptureGuideUri;
   const ghostGuideDirection = captureDirection ?? (recaptureGuideUri ? 'down' : undefined);
   const isProductFrontBackCapture =
     metadata.captureMode === 'product-front-back';
+  const showPartialCaptureButton = metadata.shelfType === 'shelf' && !isProductFrontBackCapture;
   // The scanner supplies the barcode photo. Capture the facing and gramage next.
   const requiredImageCount = 1;
   const directionRequired = Boolean(
@@ -494,6 +529,38 @@ export function CameraScreen() {
     setFlash((value) => (value === 'off' ? 'on' : 'off'));
   };
 
+  const toggleCamera = () => {
+    if (!canSwitchCamera || activeCapture.current || uploading || busy) return;
+    const nextPosition = device?.position === 'back' ? 'front' : 'back';
+    setLiveOverlap(undefined);
+    setCameraReady(false);
+    setFlash('off');
+    setError(undefined);
+    setCameraAttempt(0);
+    setCameraSwitching(true);
+    recordCameraEvent('camera-switch', { from: device?.position, to: nextPosition });
+    setCameraPosition(nextPosition);
+    if (cameraSwitchTimer.current) clearTimeout(cameraSwitchTimer.current);
+    cameraSwitchTimer.current = setTimeout(() => setCameraSwitching(false), 400);
+  };
+
+  const startPartialCapture = () => {
+    if (partialCaptureDisabled || activeCapture.current) return;
+    const nextStackIndex = captureStackIndex + 1;
+    recordCameraEvent('partial-capture-button-pressed', {
+      previousStackIndex: captureStackIndex,
+      nextStackIndex,
+      captureDirection,
+    });
+    startNewCaptureStack();
+    const notice = `Partial capture stack ${nextStackIndex} started. Start at the top and move down after each photo.`;
+    setError(notice);
+    if (partialCaptureNoticeTimer.current) clearTimeout(partialCaptureNoticeTimer.current);
+    partialCaptureNoticeTimer.current = setTimeout(() => {
+      setError(current => current === notice ? undefined : current);
+    }, 3000);
+  };
+
   useEffect(() => {
     if (!hasPermission) {
       requestPermission().catch(() => setError('Permission request failed.'));
@@ -512,7 +579,10 @@ export function CameraScreen() {
   }, [cameraReady, device?.supportsFocusMetering, height, width]);
 
   useEffect(() => {
-    if (!orientationSelected) return;
+    if (!orientationSelected) {
+      Orientation.unlockAllOrientations();
+      return;
+    }
     if (orientation === 'landscape') {
       Orientation.lockToLandscape();
     } else {
@@ -555,6 +625,14 @@ export function CameraScreen() {
     previewAspect?: number;
     hint: string;
   }>();
+
+  const changeCameraZoom = (delta: number) => {
+    if (capturedImages.length > 0 || busy || uploading || !device) return;
+    const nextZoom = Math.max(device.minZoom, Math.min(device.maxZoom, cameraZoom + delta));
+    setRequestedCameraZoom(nextZoom);
+    setLiveOverlap(undefined);
+    recordCameraEvent('zoom-change', { zoom: nextZoom });
+  };
 
   const preferOriginalLandscapeFrame = useRef(false);
   useEffect(() => {
@@ -740,17 +818,17 @@ export function CameraScreen() {
         }
       } finally {
         if (!stopped && activeCapture.current === null && AppState.currentState === 'active') {
-          timer = setTimeout(checkOverlap, 250);
+          timer = setTimeout(checkOverlap, LIVE_OVERLAP_CHECK_INTERVAL_MS);
         }
       }
     };
-    timer = setTimeout(checkOverlap, 300);
+    timer = setTimeout(checkOverlap, LIVE_OVERLAP_CHECK_INTERVAL_MS);
     return () => {
       stopped = true;
       clearTimeout(timer);
     };
   }, [overlapReference, ghostGuideDirection, isLandscape, cameraReady, hasPermission,
-    device, cameraInForeground, busy, uploading, showUndoDialog, wrongOrientation, directionRequired, landscapePreviewAspect]);
+    device, cameraZoom, cameraInForeground, busy, uploading, showUndoDialog, wrongOrientation, directionRequired, landscapePreviewAspect]);
 
   const currentOverlap = liveOverlap?.reference === overlapReference &&
     liveOverlap?.direction === ghostGuideDirection && liveOverlap?.landscape === isLandscape
@@ -771,9 +849,9 @@ export function CameraScreen() {
   const showOverlapFailure = Boolean(overlapReference) && overlapMatches === false;
   const showAlignedBorder = hasPermission && Boolean(device) && overlapMatches === true;
   const excessiveTilt = enableOrientationGyroValidation &&
-    (Math.abs(alignment.horizontalError) > 15 || Math.abs(alignment.verticalError) > 20);
+    (Math.abs(alignment.horizontalError) > 15 || Math.abs(alignment.verticalError) > 15);
   const needsLiveOverlap = Platform.OS === 'android' && metadata.shelfType === 'shelf' &&
-    !isProductFrontBackCapture && capturedImages.length > 0;
+    !isProductFrontBackCapture && Boolean(previousImageUri);
   const overlapPending = needsLiveOverlap && overlapMatches !== true;
   const captureDisabled = !hasPermission || !device || !cameraReady || !cameraInForeground ||
     busy || uploading || showUndoDialog || wrongOrientation || directionRequired || excessiveTilt || overlapPending;
@@ -813,8 +891,8 @@ export function CameraScreen() {
       stage = name;
     };
     recordCameraEvent('capture-start', {
-      shot, trigger, captureOrientation, captureDirection, photoCount: capturedImages.length,
-      liveOverlap: currentOverlap?.overlapPercent,
+      shot, trigger, captureOrientation, captureDirection, stackIndex: captureStackIndex,
+      photoCount: capturedImages.length, liveOverlap: currentOverlap?.overlapPercent,
     });
     activeCapture.current = shot;
     setBusy(true);
@@ -848,6 +926,68 @@ export function CameraScreen() {
         if (activeCapture.current !== shot) return;
       }
       let duplicateFingerprint: string | undefined;
+      if (metadata.shelfType === 'shelf' && !isProductFrontBackCapture) {
+        nextStage('blurCheck');
+        const blurStartedAt = performance.now();
+        let fastVariance: number | undefined;
+        let blurVariance: number | undefined;
+        let blurThreshold = FAST_BLUR_VARIANCE_THRESHOLD;
+        let blurSource = '32x32-fast-fallback';
+        let isBlurry = false;
+        let hasBlurResult = false;
+
+        try {
+          duplicateFingerprint = await createImageFingerprint(photo.imageUri);
+          if (activeCapture.current !== shot) return;
+          fastVariance = fastBlurVariance(duplicateFingerprint);
+          blurVariance = fastVariance;
+          isBlurry = fastVariance < FAST_BLUR_VARIANCE_THRESHOLD;
+          hasBlurResult = true;
+        } catch (error) {
+          console.warn('[IR SDK][Camera] Fast blur check unavailable', error);
+        }
+
+        try {
+          // Native analysis uses a downscaled (up to 800px) image, so it can
+          // catch blur that the tiny duplicate-detection sample misses.
+          const nativeBlur = await imageProcessing.analyzeBlur(photo.imageUri);
+          if (activeCapture.current !== shot) return;
+          if (nativeBlur.threshold > 0) {
+            blurSource = 'native-downscaled';
+            blurVariance = nativeBlur.variance;
+            blurThreshold = Math.max(nativeBlur.threshold, CAMERA_BLUR_VARIANCE_THRESHOLD);
+            isBlurry = isBlurry || nativeBlur.isBlurry || nativeBlur.variance < blurThreshold;
+            hasBlurResult = true;
+          }
+        } catch (error) {
+          console.warn('[IR SDK][Camera] Native blur check unavailable', error);
+        }
+
+        if (!hasBlurResult) {
+          recordCameraEvent('blur-check-error', {
+            shot,
+            elapsedMs: Math.round(performance.now() - blurStartedAt),
+          });
+          setError('Could not check photo sharpness. Please retake.');
+          return;
+        }
+        recordCameraEvent('blur-check-result', {
+          shot,
+          source: blurSource,
+          sampleMaxDimension: blurSource === 'native-downscaled' ? 800 : 32,
+          variance: blurVariance == null ? undefined : Math.round(blurVariance * 100) / 100,
+          threshold: blurThreshold,
+          fastVariance: fastVariance == null ? undefined : Math.round(fastVariance * 100) / 100,
+          fastThreshold: FAST_BLUR_VARIANCE_THRESHOLD,
+          elapsedMs: Math.round(performance.now() - blurStartedAt),
+          isBlurry,
+        });
+        if (isBlurry) {
+          recordCameraEvent('capture-rejected', { shot, reason: 'blurry-photo' });
+          setError('Photo looks blurry. Hold the phone steady and retake.');
+          return;
+        }
+      }
       if (ENABLE_SHELF_BLUR_AND_DUPLICATE_CHECKS ||
           metadata.shelfType !== 'shelf' || isProductFrontBackCapture) {
         nextStage('blurAndDuplicates');
@@ -861,7 +1001,7 @@ export function CameraScreen() {
           references.push({ uri: recaptureReferenceUri, fingerprint: undefined });
         }
         try {
-          duplicateFingerprint = await createImageFingerprint(photo.imageUri);
+          duplicateFingerprint ??= await createImageFingerprint(photo.imageUri);
         } catch (error) {
           console.warn('[IR SDK][Camera] Could not check photo for duplicates', error);
           if (activeCapture.current !== shot) return;
@@ -910,7 +1050,7 @@ export function CameraScreen() {
       }
       if (activeCapture.current !== shot) return;
       if (Platform.OS === 'android' && metadata.shelfType === 'shelf' &&
-          !isProductFrontBackCapture && capturedImages.length > 0) {
+          !isProductFrontBackCapture && Boolean(previousImageUri)) {
         try {
           if (overlapReference && ghostGuideDirection) {
             nextStage('overlap800');
@@ -975,15 +1115,15 @@ export function CameraScreen() {
         appTimestamp,
         width: photo.width,
         height: photo.height,
-        zoomLevel: 1,
+        zoomLevel: cameraZoom,
         duplicateFingerprint,
         deferExifOrientation,
         landscapePitchBaseline: alignment.landscapePitchBaseline,
         direction: captureDirection,
         overlapValues: {
-          left: captureDirection === 'right' ? 1 : 0,
-          right: captureDirection === 'left' ? 1 : 0,
-          top: captureDirection === 'down' ? 1 : 0,
+          left: previousImageUri && captureDirection === 'right' ? 1 : 0,
+          right: previousImageUri && captureDirection === 'left' ? 1 : 0,
+          top: previousImageUri && captureDirection === 'down' ? 1 : 0,
           bottom: 0,
         } as const,
       };
@@ -1017,27 +1157,16 @@ export function CameraScreen() {
     }
   };
 
-  // One initial shot and up to two retries for the same reference and direction.
-  const automaticCaptureAttempts = useRef({ key: '', count: 0 });
   const automaticCaptureKey = needsLiveOverlap && overlapReference && ghostGuideDirection
     ? JSON.stringify([capturedImages.length, overlapReference, ghostGuideDirection])
     : undefined;
-  const automaticCaptureLimitReached = automaticCaptureAttempts.current.key === automaticCaptureKey &&
-    automaticCaptureAttempts.current.count >= 3;
   const readyForAutomaticCapture = Boolean(automaticCaptureKey) &&
     !showUndoDialog && !captureDisabled && overlapMatches === true &&
     duplicateMatchPercent === undefined && !activeCapture.current &&
-    AppState.currentState === 'active' && !automaticCaptureLimitReached;
+    AppState.currentState === 'active';
 
   useEffect(() => {
     if (!readyForAutomaticCapture || !automaticCaptureKey || activeCapture.current) return;
-
-    if (automaticCaptureAttempts.current.key !== automaticCaptureKey) {
-      automaticCaptureAttempts.current = { key: automaticCaptureKey, count: 0 };
-    }
-    if (automaticCaptureAttempts.current.count >= 3) return;
-
-    automaticCaptureAttempts.current.count += 1;
     void capture('auto');
   }, [readyForAutomaticCapture, automaticCaptureKey, capture]);
 
@@ -1049,6 +1178,34 @@ export function CameraScreen() {
       goToStep('camera');
     }
   };
+
+  const buildCameraLog = () => JSON.stringify({
+    report: 'IR SDK camera diagnostics',
+    generatedAt: new Date().toISOString(),
+    device: {
+      platform: Platform.OS,
+      platformVersion: Platform.Version,
+      cameraName: device?.name,
+      cameraId: device?.id,
+      cameraPosition: device?.position,
+      previewResolution: livePreviewResolution,
+      appState: AppState.currentState,
+      cameraReady,
+      landscape: isLandscape,
+    },
+    capture: {
+      orientation: captureOrientation,
+      direction: captureDirection,
+      photoCount: capturedImages.length,
+      currentOverlap: currentOverlap ? {
+        matches: currentOverlap.matches,
+        overlapPercent: currentOverlap.overlapPercent,
+        hint: currentOverlap.hint,
+      } : null,
+    },
+    events: cameraEvents.current,
+    recentLiveChecks: recentLiveChecks.current,
+  }, null, 2);
 
   const uploadImages = async () => {
     console.info('[IR SDK][Camera] Upload pressed', {
@@ -1072,7 +1229,7 @@ export function CameraScreen() {
     try {
       setError(undefined);
       setUploading(true);
-      await onFinish();
+      await onFinish(buildCameraLog());
       console.info('[IR SDK][Camera] Upload flow completed');
     } catch (uploadError) {
       console.error('[IR SDK][Camera] Upload flow failed', uploadError);
@@ -1088,9 +1245,7 @@ export function CameraScreen() {
 
   const showTiltWarning = excessiveTilt && !wrongOrientation && !busy;
   const overlapHint = currentOverlap?.hint === 'Ready to capture' && !readyForAutomaticCapture
-    ? automaticCaptureLimitReached
-      ? 'Tap the shutter to retake'
-      : 'Tap the shutter to capture'
+    ? 'Tap the shutter to capture'
     : currentOverlap?.hint;
   const instruction =
     (showTiltWarning ? 'Phone tilted. Hold it upright to capture.' : undefined) ??
@@ -1107,7 +1262,7 @@ export function CameraScreen() {
       : undefined);
 
   const cameraPreview =
-    hasPermission && device && loadedCompatibilityKey === compatibilityKey ? (
+    !cameraSwitching && hasPermission && device && loadedCompatibilityKey === compatibilityKey ? (
       <Camera
         key={`${device.id}-${cameraAttempt}-${qualityPrioritization}`}
         ref={camera}
@@ -1116,6 +1271,10 @@ export function CameraScreen() {
           isLandscape && { right: landscapeCameraRight },
         ]}
         device={device}
+        // Shelf photos must keep the real-world left/right direction on both
+        // cameras; VisionCamera's default `auto` mirrors selfie-camera output.
+        mirrorMode="off"
+        zoom={cameraZoom}
         implementationMode="compatible"
         onLayout={({ nativeEvent: { layout } }) => {
           setCameraViewport((current) =>
@@ -1133,6 +1292,8 @@ export function CameraScreen() {
         outputs={outputs}
         isActive={cameraInForeground && !uploading}
         onPreviewStarted={() => {
+          setCameraSwitching(false);
+          if (cameraSwitchTimer.current) clearTimeout(cameraSwitchTimer.current);
           setLivePreviewResolution(camera.current?.previewResolution);
           recordCameraEvent('preview-started');
           setError(undefined);
@@ -1330,10 +1491,7 @@ export function CameraScreen() {
       accessibilityRole="button"
       accessibilityLabel="Share camera logs"
       onPress={() => void shareCameraReport()}
-      style={[styles.reportButton, {
-        left: insets.left + 12,
-        top: isLandscape ? insets.top + 72 : Math.max(insets.top, 20) + 76,
-      }]}
+      style={{ display: 'none' }}
     >
       <Text style={styles.reportButtonText}>Share camera logs</Text>
     </Pressable>
@@ -1392,7 +1550,6 @@ export function CameraScreen() {
     <DeletePhotoDialog
       visible={showUndoDialog}
       photoUri={capturedImages[capturedImages.length - 1]?.imageUri}
-      onShareLogs={() => void shareCameraReport()}
       onCancel={() => setShowUndoDialog(false)}
       onDelete={() => {
         setShowUndoDialog(false);
@@ -1456,24 +1613,54 @@ export function CameraScreen() {
             { top: 16 + insets.top, left: 18 + insets.left },
           ]}
         >
-          <Pressable
-            accessibilityLabel="Close camera"
-            onPress={closeCamera}
-            style={styles.landscapeClose}
-          >
-            <Text style={styles.landscapeCloseText}>×</Text>
-          </Pressable>
-          <Pressable
-            accessibilityLabel="Toggle flash"
-            disabled={!cameraReady || !canUseFlash}
-            onPress={toggleFlash}
-            style={[styles.landscapeFlash, (!cameraReady || !canUseFlash) && styles.disabled]}
-          >
-            <Text style={styles.landscapeFlashIcon}>ϟ</Text>
-            <Text style={styles.landscapeFlashMode}>
-              {flash === 'on' ? 'ON' : 'OFF'}
-            </Text>
-          </Pressable>
+          <View style={styles.landscapeCameraActionGroup}>
+            <View style={styles.landscapeCloseActions}>
+              <Pressable
+                accessibilityLabel="Close camera"
+                onPress={closeCamera}
+                style={styles.landscapeClose}
+              >
+                <Text style={styles.landscapeCloseText}>×</Text>
+              </Pressable>
+              {showPartialCaptureButton && <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Start partial vertical capture stack ${captureStackIndex + 1}`}
+                accessibilityState={{ selected: captureDirection === 'down', disabled: partialCaptureDisabled }}
+                accessibilityHint="Capture a photo in this stack before starting the next Partial Capture stack."
+                disabled={partialCaptureDisabled}
+                onPress={startPartialCapture}
+                style={[styles.landscapeFlash, partialCaptureDisabled && styles.disabled]}
+              >
+                <View style={styles.partialCaptureIconWrap}>
+                  <Text style={[styles.partialCaptureIcon, captureDirection === 'down' && styles.partialCaptureIconActive]}>▦</Text>
+                  {currentStackHasCapture && <Text style={styles.partialCaptureStackBadge}>{captureStackIndex}</Text>}
+                </View>
+              </Pressable>}
+            </View>
+            <View style={styles.landscapeSwitchFlashActions}>
+              {canSwitchCamera && <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Switch to ${device?.position === 'back' ? 'front' : 'back'} camera`}
+                accessibilityState={{ disabled: !cameraReady || busy || uploading }}
+                disabled={!cameraReady || busy || uploading}
+                onPress={toggleCamera}
+                style={[styles.landscapeFlash, styles.landscapeIconPlain, (!cameraReady || busy || uploading) && styles.disabled]}
+              >
+                <Text style={[styles.switchCameraIcon, device?.position === 'front' && styles.cameraTopIconActive]}>⇄</Text>
+              </Pressable>}
+              <Pressable
+                accessibilityLabel="Toggle flash"
+                disabled={!cameraReady || !canUseFlash}
+                onPress={toggleFlash}
+                style={[styles.landscapeFlash, styles.landscapeIconPlain, (!cameraReady || !canUseFlash) && styles.disabled]}
+              >
+                <Text style={[styles.landscapeFlashIcon, flash === 'on' && styles.cameraTopIconActive]}>ϟ</Text>
+                <Text style={styles.landscapeFlashMode}>
+                  {flash === 'on' ? 'ON' : 'OFF'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
         </View>
 
         {!!instruction && (
@@ -1506,6 +1693,27 @@ export function CameraScreen() {
           ]}
         >
           {undoButton || <View style={styles.landscapeUndoSlot} />}
+          {capturedImages.length === 0 && (
+            <View style={styles.landscapeZoomControl}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Zoom out"
+                accessibilityState={{ disabled: busy || uploading || cameraZoom <= (device?.minZoom ?? 1) }}
+                disabled={busy || uploading || cameraZoom <= (device?.minZoom ?? 1)}
+                onPress={() => changeCameraZoom(-0.25)}
+                style={styles.zoomStepButton}
+              ><Text style={styles.zoomStepText}>−</Text></Pressable>
+              <Text style={styles.zoomValue}>{cameraZoom.toFixed(1)}×</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Zoom in"
+                accessibilityState={{ disabled: busy || uploading || cameraZoom >= (device?.maxZoom ?? 1) }}
+                disabled={busy || uploading || cameraZoom >= (device?.maxZoom ?? 1)}
+                onPress={() => changeCameraZoom(0.25)}
+                style={styles.zoomStepButton}
+              ><Text style={styles.zoomStepText}>+</Text></Pressable>
+            </View>
+          )}
           <Pressable
             disabled={captureDisabled}
             accessibilityLabel="Capture photo"
@@ -1598,25 +1806,56 @@ export function CameraScreen() {
   return (
     <View style={styles.page}>
       <View style={styles.header}>
-        <View style={styles.portraitUndoSlot}>{undoButton}</View>
+        <View style={styles.portraitLeftActions}>
+          {canSwitchCamera && <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Switch to ${device?.position === 'back' ? 'front' : 'back'} camera`}
+            accessibilityState={{ disabled: !cameraReady || busy || uploading }}
+            disabled={!cameraReady || busy || uploading}
+            onPress={toggleCamera}
+            style={[styles.headerAction, (!cameraReady || busy || uploading) && styles.disabled]}
+          >
+          <Text style={[styles.switchCameraIcon, device?.position === 'front' && styles.cameraTopIconActive]}>⇄</Text>
+          </Pressable>}
+          {undoButton}
+        </View>
         <Pressable
           accessibilityLabel="Toggle flash"
           disabled={!cameraReady || !canUseFlash}
           onPress={toggleFlash}
-          style={[styles.headerAction, (!cameraReady || !canUseFlash) && styles.disabled]}
+          style={[styles.headerAction, styles.portraitFlashCenter, (!cameraReady || !canUseFlash) && styles.disabled]}
         >
-          <Text style={styles.headerFlash}>ϟ</Text>
+          <Text style={[styles.headerFlash, flash === 'on' && styles.cameraTopIconActive]}>ϟ</Text>
           <Text style={styles.headerFlashMode}>
             {flash === 'on' ? 'ON' : 'OFF'}
           </Text>
         </Pressable>
-        <Pressable
-          accessibilityLabel="Close camera"
-          onPress={closeCamera}
-          style={styles.headerAction}
-        >
-          <Text style={styles.closeText}>×</Text>
-        </Pressable>
+        <View style={[styles.portraitRightActions, showPartialCaptureButton && {
+          width: width * 0.25 + 26,
+          justifyContent: 'space-between',
+        }]}>
+          {showPartialCaptureButton && <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Start partial vertical capture"
+            accessibilityState={{ selected: captureDirection === 'down', disabled: partialCaptureDisabled }}
+            accessibilityHint="Capture a photo in this stack before starting the next Partial Capture stack."
+            disabled={partialCaptureDisabled}
+            onPress={startPartialCapture}
+            style={[styles.headerAction, partialCaptureDisabled && styles.disabled]}
+          >
+            <View style={styles.partialCaptureIconWrap}>
+              <Text style={[styles.partialCaptureIcon, captureDirection === 'down' && styles.partialCaptureIconActive]}>▦</Text>
+              {currentStackHasCapture && <Text style={styles.partialCaptureStackBadge}>{captureStackIndex}</Text>}
+            </View>
+          </Pressable>}
+          <Pressable
+            accessibilityLabel="Close camera"
+            onPress={closeCamera}
+            style={styles.headerAction}
+          >
+            <Text style={styles.closeText}>×</Text>
+          </Pressable>
+        </View>
       </View>
       <View style={styles.preview}>
         {cameraPreview}
@@ -1683,6 +1922,27 @@ export function CameraScreen() {
           <View style={styles.sideControl} />
         )}
         <View style={styles.captureColumn}>
+          {capturedImages.length === 0 && (
+            <View style={styles.portraitZoomControl}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Zoom out"
+                accessibilityState={{ disabled: busy || uploading || cameraZoom <= (device?.minZoom ?? 1) }}
+                disabled={busy || uploading || cameraZoom <= (device?.minZoom ?? 1)}
+                onPress={() => changeCameraZoom(-0.25)}
+                style={styles.zoomStepButton}
+              ><Text style={styles.zoomStepText}>−</Text></Pressable>
+              <Text style={styles.zoomValue}>{cameraZoom.toFixed(1)}×</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Zoom in"
+                accessibilityState={{ disabled: busy || uploading || cameraZoom >= (device?.maxZoom ?? 1) }}
+                disabled={busy || uploading || cameraZoom >= (device?.maxZoom ?? 1)}
+                onPress={() => changeCameraZoom(0.25)}
+                style={styles.zoomStepButton}
+              ><Text style={styles.zoomStepText}>+</Text></Pressable>
+            </View>
+          )}
           <Pressable
             disabled={captureDisabled}
             accessibilityLabel="Capture photo"
@@ -1778,6 +2038,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  portraitLeftActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  portraitRightActions: { width: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
+  portraitFlashCenter: { position: 'absolute', left: '50%', top: 12, marginLeft: -24 },
   portraitUndoSlot: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   portraitUndoButton: {
     width: 48,
@@ -1826,11 +2089,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  switchCameraIcon: { color: '#fff', fontSize: 24, lineHeight: 24, fontWeight: '700' },
+  partialCaptureIconWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
+  partialCaptureStackBadge: { position: 'absolute', top: -8, right: -12, minWidth: 16, height: 16, paddingHorizontal: 3, borderRadius: 8, overflow: 'hidden', backgroundColor: '#e53935', color: '#fff', fontSize: 10, lineHeight: 16, fontWeight: '800', textAlign: 'center' },
+  partialCaptureIcon: { color: '#fff', fontSize: 24, lineHeight: 24, fontWeight: '700' },
+  partialCaptureIconActive: { color: '#ffe600' },
+  cameraTopIconActive: { color: '#ffe600' },
   headerFlash: {
     color: '#fff',
-    fontSize: 31,
+    fontSize: 24,
     fontWeight: '800',
-    lineHeight: 32,
+    lineHeight: 24,
   },
   headerFlashMode: {
     position: 'absolute',
@@ -1840,7 +2109,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '800',
   },
-  closeText: { color: '#fff', fontSize: 50, fontWeight: '200', lineHeight: 50 },
+  closeText: { color: '#fff', fontSize: 24, fontWeight: '300', lineHeight: 24 },
   preview: { flex: 1, overflow: 'hidden', minHeight: 360 },
   barcodeBadge: {
     position: 'absolute',
@@ -1966,6 +2235,30 @@ const styles = StyleSheet.create({
     elevation: 30,
   },
   captureColumn: { alignItems: 'center' },
+  portraitZoomControl: {
+    height: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    marginBottom: 4,
+  },
+  landscapeZoomControl: {
+    width: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  zoomStepButton: {
+    width: 32,
+    height: 28,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(20, 30, 40, .82)',
+  },
+  zoomStepText: { color: '#fff', fontSize: 19, fontWeight: '700', lineHeight: 22 },
+  zoomValue: { minWidth: 40, color: '#fff', fontSize: 13, fontWeight: '700', textAlign: 'center' },
   shutterRing: {
     height: 76,
     width: 76,
@@ -2155,6 +2448,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
+  landscapeCameraActionGroup: { flexDirection: 'row', alignItems: 'flex-start', gap: 0 },
+  landscapeSwitchFlashActions: { flexDirection: 'column', alignItems: 'center', gap: 8 },
+  landscapeCloseActions: { flexDirection: 'column', alignItems: 'center', gap: 8 },
   landscapeClose: {
     width: 46,
     height: 46,
@@ -2165,9 +2461,9 @@ const styles = StyleSheet.create({
   },
   landscapeCloseText: {
     color: '#fff',
-    fontSize: 34,
+    fontSize: 24,
     fontWeight: '300',
-    lineHeight: 36,
+    lineHeight: 24,
   },
   overlapBadge: {
     position: 'absolute',
@@ -2219,6 +2515,7 @@ const styles = StyleSheet.create({
     zIndex: 30,
     elevation: 30,
   },
+  landscapeIconPlain: { backgroundColor: 'transparent', borderRadius: 0 },
   landscapeFlash: {
     width: 48,
     height: 48,
@@ -2229,9 +2526,9 @@ const styles = StyleSheet.create({
   },
   landscapeFlashIcon: {
     color: '#fff',
-    fontSize: 25,
+    fontSize: 24,
     fontWeight: '800',
-    lineHeight: 27,
+    lineHeight: 24,
   },
   landscapeFlashMode: {
     position: 'absolute',
