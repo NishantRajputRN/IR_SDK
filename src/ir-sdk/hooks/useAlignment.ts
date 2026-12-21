@@ -37,9 +37,9 @@ const initial: Alignment = {
   verticalGuidance: 'steady',
 };
 
-// Allow 10% of the 90° tilt range on either side of level.
-const TOLERANCE = 90 * 0.1;
-const EXIT_TOLERANCE = TOLERANCE + 1;
+// Keep the guide tight while using a 1° exit margin to prevent flicker.
+const TOLERANCE = 5;
+const EXIT_TOLERANCE = 6;
 const STABLE_ROTATION_RATE = 0.2;
 const AUTO_CAPTURE_ROTATION_RATE = 0.12;
 const AUTO_CAPTURE_ACCELERATION_CHANGE = 0.25;

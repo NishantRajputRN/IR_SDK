@@ -190,9 +190,13 @@ export function AuditProvider({
     const nextStackIndex = captureStackIndex + 1;
     setCaptureStackIndex(nextStackIndex);
     setCapturePattern('down-grid');
-    setCaptureDirection('down');
+    // A partial stack starts with a clean anchor frame. Pick its overlap
+    // direction after that frame instead of carrying the previous stack's dir.
+    setCaptureDirection(undefined);
     setSideDirection(undefined);
-    setInitialDownImageCount(0);
+    // Count the new stack's first photo as its anchor so a fresh left/right
+    // direction can be selected after that photo without using old stack state.
+    setInitialDownImageCount(1);
     setColumnDownImageCount(0);
     setDownImagesPerColumn(undefined);
     setCurrentStackImageUris([]);

@@ -66,6 +66,7 @@ const ENABLE_SHELF_BLUR_AND_DUPLICATE_CHECKS = false;
 const CAMERA_BLUR_VARIANCE_THRESHOLD = 120;
 const MIN_AUTO_CAPTURE_OVERLAP_PERCENT = 20;
 const LIVE_OVERLAP_CHECK_INTERVAL_MS = 500;
+const MAX_CAPTURE_TILT_DEGREES = 8;
 
 function encodePreviewPixels(pixels: Uint8Array): string {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -550,9 +551,17 @@ export function CameraScreen() {
     recordCameraEvent('partial-capture-button-pressed', {
       previousStackIndex: captureStackIndex,
       nextStackIndex,
-      captureDirection,
+      previousDirection: captureDirection,
     });
+    setLiveOverlap(undefined);
+    setOverlapRetake(false);
+    setError(undefined);
     startNewCaptureStack();
+    recordCameraEvent('partial-capture-stack-reset', {
+      stackIndex: nextStackIndex,
+      direction: 'unset-until-anchor-capture',
+      overlapReference: 'new-stack-only',
+    });
     const notice = `Partial capture stack ${nextStackIndex} started. Start at the top and move down after each photo.`;
     setError(notice);
     if (partialCaptureNoticeTimer.current) clearTimeout(partialCaptureNoticeTimer.current);
@@ -625,6 +634,7 @@ export function CameraScreen() {
     previewAspect?: number;
     hint: string;
   }>();
+  const [overlapChecking, setOverlapChecking] = useState(false);
 
   const changeCameraZoom = (delta: number) => {
     if (capturedImages.length > 0 || busy || uploading || !device) return;
@@ -720,8 +730,9 @@ export function CameraScreen() {
       }
     };
     const checkOverlap = async () => {
+      if (stopped || activeCapture.current !== null) return;
+      setOverlapChecking(true);
       try {
-        if (stopped || activeCapture.current !== null) return;
         if (AppState.currentState !== 'active' || !camera.current) {
           if (!stopped) setLiveOverlap(undefined);
           return;
@@ -817,6 +828,7 @@ export function CameraScreen() {
           });
         }
       } finally {
+        if (!stopped) setOverlapChecking(false);
         if (!stopped && activeCapture.current === null && AppState.currentState === 'active') {
           timer = setTimeout(checkOverlap, LIVE_OVERLAP_CHECK_INTERVAL_MS);
         }
@@ -849,19 +861,20 @@ export function CameraScreen() {
   const showOverlapFailure = Boolean(overlapReference) && overlapMatches === false;
   const showAlignedBorder = hasPermission && Boolean(device) && overlapMatches === true;
   const excessiveTilt = enableOrientationGyroValidation &&
-    (Math.abs(alignment.horizontalError) > 15 || Math.abs(alignment.verticalError) > 15);
+    (Math.abs(alignment.horizontalError) > MAX_CAPTURE_TILT_DEGREES ||
+      Math.abs(alignment.verticalError) > MAX_CAPTURE_TILT_DEGREES);
   const needsLiveOverlap = Platform.OS === 'android' && metadata.shelfType === 'shelf' &&
     !isProductFrontBackCapture && Boolean(previousImageUri);
   const overlapPending = needsLiveOverlap && overlapMatches !== true;
   const captureDisabled = !hasPermission || !device || !cameraReady || !cameraInForeground ||
-    busy || uploading || showUndoDialog || wrongOrientation || directionRequired || excessiveTilt || overlapPending;
+    busy || uploading || showUndoDialog || wrongOrientation || directionRequired || excessiveTilt || overlapChecking;
 
   useEffect(() => {
     recordCameraEvent('capture-readiness', {
       hasPermission, hasDevice: Boolean(device), cameraReady, busy, uploading, wrongOrientation,
-      directionRequired, excessiveTilt, overlapPending, captureDisabled,
+      directionRequired, excessiveTilt, overlapChecking, overlapPending, captureDisabled,
     });
-  }, [hasPermission, device?.id, cameraReady, busy, uploading, wrongOrientation, directionRequired, excessiveTilt, overlapPending, captureDisabled]);
+  }, [hasPermission, device?.id, cameraReady, busy, uploading, wrongOrientation, directionRequired, excessiveTilt, overlapChecking, overlapPending, captureDisabled]);
 
   const capture = async (trigger: 'manual' | 'auto' = 'manual') => {
     if (captureDisabled || AppState.currentState !== 'active') {

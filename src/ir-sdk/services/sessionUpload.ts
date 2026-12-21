@@ -270,7 +270,10 @@ type StoredSessionUpload = PendingSessionUpload & {
   options: SessionUploadOptions;
   batch?: UploadBatch;
   panoramaSourceUris?: string[];
+  panoramaStacks?: Array<{ stackId: number; uris: string[] }>;
   panoramaObjectKey?: string;
+  panoramaObjectKeys?: string[];
+  registeredPanoramaObjectKeys?: string[];
   uploadedObjectKeys?: string[];
   uploadConfirmed?: boolean;
 };
@@ -717,7 +720,7 @@ async function createBatch(job: StoredSessionUpload): Promise<UploadBatch> {
   const authSession = await getSDKAuthSession();
   if (!authSession) throw new Error('IR SDK is not initialized.');
   const accessToken = await getSDKAccessToken();
-  const imageCount = job.images.length + (job.panoramaSourceUris ? 1 : 0);
+  const imageCount = job.images.length + (job.panoramaStacks?.length ?? (job.panoramaSourceUris ? 1 : 0));
   const response = await sdkFetch(
     `${authSession.apiBaseUrl}/uploads/StartUpload`,
     {
@@ -789,6 +792,36 @@ async function uploadPanorama(uris: string[], target: UploadTarget, orientation?
   if (!response.ok) throw new Error(`Uploading panorama failed with HTTP ${response.status}.`);
 }
 
+function getPanoramaStacks(job: StoredSessionUpload) {
+  if (job.panoramaStacks?.length) return job.panoramaStacks;
+  // Keep queued uploads created by older SDK versions retryable.
+  return job.panoramaSourceUris?.length
+    ? [{ stackId: 1, uris: job.panoramaSourceUris }]
+    : [];
+}
+
+async function restorePanoramaStacks(job: StoredSessionUpload) {
+  if (job.panoramaStacks?.length || !job.panoramaSourceUris?.length) return;
+  const batchId = job.batch?.batch_id || job.options.batch_id;
+  if (!batchId) return;
+  const progress = await getCaptureProgress(batchId);
+  if (!progress?.images?.length) return;
+  const groups = new Map<number, string[]>();
+  for (const image of progress.images) {
+    const stackId = Math.max(1, Number(image.captureMetadata?.position?.[3]) || 1);
+    const uris = groups.get(stackId) ?? [];
+    uris.push(image.imageUri);
+    groups.set(stackId, uris);
+  }
+  const stacks = [...groups.entries()]
+    .filter(([, uris]) => uris.length > 1)
+    .map(([stackId, uris]) => ({ stackId, uris }));
+  if (stacks.length) {
+    job.panoramaStacks = stacks;
+    await updateJob(job);
+  }
+}
+
 async function processJob(job: StoredSessionUpload, showNotification = false): Promise<string[]> {
   activeJobIds.add(job.id);
   const uploadService = showNotification && Platform.OS === 'android'
@@ -797,10 +830,11 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
   let serviceStarted = false;
   let completed = false;
   try {
+    await restorePanoramaStacks(job);
     if (uploadService?.beginShelfUpload && AppState.currentState === 'active') {
       try {
         await uploadService.beginShelfUpload(
-          job.id, job.images.length + (job.panoramaSourceUris ? 1 : 0)
+          job.id, job.images.length + getPanoramaStacks(job).length
         );
         serviceStarted = true;
       } catch (error) {
@@ -911,10 +945,35 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
         }
       }
 
-      const panoramaTarget = batch.uploads[job.images.length];
-      if (job.panoramaSourceUris && panoramaTarget && !uploadedKeys.has(panoramaTarget.object_key)) {
-        await uploadPanorama(job.panoramaSourceUris, panoramaTarget, job.images[0]?.orientation ?? job.options.capture_orientation);
-        await checkpointUpload(panoramaTarget.object_key);
+      const panoramaStacks = getPanoramaStacks(job);
+      const panoramaTargets = batch.uploads.slice(job.images.length, job.images.length + panoramaStacks.length);
+      for (let index = 0; index < panoramaStacks.length; index += 1) {
+        const stack = panoramaStacks[index]!;
+        const target = panoramaTargets[index];
+        if (!target || uploadedKeys.has(target.object_key)) continue;
+        try {
+          await uploadPanorama(
+            stack.uris,
+            target,
+            job.images.find(image => Number(image.captureMetadata?.position?.[3]) === stack.stackId)?.orientation ??
+              job.options.capture_orientation
+          );
+          await checkpointUpload(target.object_key);
+          console.info('[IR SDK][Panorama] Stack stitched and uploaded', {
+            batchId: batch.batch_id,
+            stackId: stack.stackId,
+            imageCount: stack.uris.length,
+            objectKey: target.object_key,
+          });
+        } catch (error) {
+          console.error('[IR SDK][Panorama] Stack stitching/upload failed', {
+            batchId: batch.batch_id,
+            stackId: stack.stackId,
+            imageCount: stack.uris.length,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          throw error;
+        }
       }
 
       let cameraLogUrl: string | undefined;
@@ -1084,11 +1143,22 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
       }
 
       job.uploadConfirmed = true;
-      if (panoramaTarget) job.panoramaObjectKey = panoramaTarget.object_key;
+      if (panoramaTargets.length) {
+        job.panoramaObjectKeys = panoramaTargets.map(target => target.object_key);
+        job.panoramaObjectKey = panoramaTargets[0]?.object_key;
+      }
       await updateJob(job);
     }
     const batchId = job.batch!.batch_id;
-    if (job.panoramaObjectKey) await registerPanorama(batchId, job.panoramaObjectKey);
+    const panoramaObjectKeys = job.panoramaObjectKeys ?? (job.panoramaObjectKey ? [job.panoramaObjectKey] : []);
+    const registeredPanoramaKeys = new Set(job.registeredPanoramaObjectKeys ?? []);
+    for (const objectKey of panoramaObjectKeys) {
+      if (registeredPanoramaKeys.has(objectKey)) continue;
+      await registerPanorama(batchId, objectKey);
+      registeredPanoramaKeys.add(objectKey);
+      job.registeredPanoramaObjectKeys = [...registeredPanoramaKeys];
+      await updateJob(job);
+    }
 
     // The host application renders and persists these images after the SDK
     // closes, so return durable local device URIs instead of server URLs.
@@ -1160,14 +1230,22 @@ export async function uploadSessionImages(
     images.map(({ imageUri }, index) => [imageUri, persistentImages[index]!.imageUri])
   );
   const durableUri = (uri: string) => durableUris.get(uri) ?? uri;
-  const panoramaSourceUris = Platform.OS === 'android' && options.shelf_type === 'shelf'
-    ? (captureProgress?.images ?? persistentImages).map(({ imageUri }) => durableUri(imageUri))
+  const panoramaStacks = Platform.OS === 'android' && options.shelf_type === 'shelf'
+    ? [...(captureProgress?.images ?? persistentImages).reduce((groups, image) => {
+        const stackId = Math.max(1, Number(image.captureMetadata?.position?.[3]) || 1);
+        const uris = groups.get(stackId) ?? [];
+        uris.push(durableUri(image.imageUri));
+        groups.set(stackId, uris);
+        return groups;
+      }, new Map<number, string[]>()).entries()]
+        .filter(([, uris]) => uris.length > 1)
+        .map(([stackId, uris]) => ({ stackId, uris }))
     : undefined;
 
   const job: StoredSessionUpload = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     images: persistentImages,
-    panoramaSourceUris,
+    panoramaStacks,
     imageCount: persistentImages.length,
     sequenceOffset: captureProgress
       ? captureProgress.images.length - persistentImages.length
