@@ -966,12 +966,31 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
             objectKey: target.object_key,
           });
         } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : String(error);
           console.error('[IR SDK][Panorama] Stack stitching/upload failed', {
             batchId: batch.batch_id,
             stackId: stack.stackId,
             imageCount: stack.uris.length,
-            error: error instanceof Error ? error.message : String(error),
+            error: errorMessage,
           });
+          // Source photos are already uploaded independently. A stitch overlap
+          // rejection should not keep the whole session queued forever; confirm
+          // the source images and omit only this panorama from registration.
+          if (/Photo \d+ has insufficient overlap/i.test(errorMessage)) {
+            job.options.camera_log = appendStitchDiagnostics(job.options.camera_log, {
+              time: new Date().toISOString(),
+              stackId: stack.stackId,
+              imageCount: stack.uris.length,
+              event: 'panorama-stitch-skipped-insufficient-overlap',
+              error: errorMessage,
+            });
+            await updateJob(job);
+            console.warn('[IR SDK][Panorama] Skipping panorama after overlap rejection; confirming source photos', {
+              batchId: batch.batch_id,
+              stackId: stack.stackId,
+            });
+            continue;
+          }
           throw error;
         }
       }
@@ -1144,8 +1163,10 @@ async function processJob(job: StoredSessionUpload, showNotification = false): P
 
       job.uploadConfirmed = true;
       if (panoramaTargets.length) {
-        job.panoramaObjectKeys = panoramaTargets.map(target => target.object_key);
-        job.panoramaObjectKey = panoramaTargets[0]?.object_key;
+        job.panoramaObjectKeys = panoramaTargets
+          .filter(target => uploadedKeys.has(target.object_key))
+          .map(target => target.object_key);
+        job.panoramaObjectKey = job.panoramaObjectKeys[0];
       }
       await updateJob(job);
     }
